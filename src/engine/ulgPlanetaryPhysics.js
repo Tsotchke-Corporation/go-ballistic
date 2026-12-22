@@ -486,6 +486,102 @@ export function createUlgPlanetaryEngine({
   }
 
   /**
+   * Sample the outward unit surface normal on the (possibly crater-deformed) sphere
+   * at unit direction `dir`. On an undeformed sphere this equals `normalize3(dir)`.
+   */
+  function sampleSurfaceNormalAtDirection(dir, sampleArcM = 1.2) {
+    const n = normalize3(dir);
+    const ref = Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const t1 = normalize3(cross3(n, ref));
+    const t2 = normalize3(cross3(n, t1));
+    const eps = clamp(sampleArcM / PLANET_RADIUS_M, 0.015, 0.14);
+
+    const pointAt = (a1, a2) => {
+      const d = normalize3([
+        n[0] + t1[0] * a1 + t2[0] * a2,
+        n[1] + t1[1] * a1 + t2[1] * a2,
+        n[2] + t1[2] * a1 + t2[2] * a2,
+      ]);
+      const r = sampleSurfaceAtDirection(d).radius;
+      return [d[0] * r, d[1] * r, d[2] * r];
+    };
+
+    const p1Plus = pointAt(eps, 0);
+    const p1Minus = pointAt(-eps, 0);
+    const p2Plus = pointAt(0, eps);
+    const p2Minus = pointAt(0, -eps);
+
+    const d1 = [p1Plus[0] - p1Minus[0], p1Plus[1] - p1Minus[1], p1Plus[2] - p1Minus[2]];
+    const d2 = [p2Plus[0] - p2Minus[0], p2Plus[1] - p2Minus[1], p2Plus[2] - p2Minus[2]];
+    let normal = normalize3(cross3(d1, d2));
+    if (dot3(normal, n) < 0) {
+      normal = [-normal[0], -normal[1], -normal[2]];
+    }
+    return normal;
+  }
+
+  /**
+   * Compute flush seating radius & outward surface normal for a building footprint
+   * on a spherical planet, compensating for sphere sagitta and crater curvature so
+   * corners remain anchored cleanly into the crust.
+   */
+  function computeSphereBuildingSeat(dir, width, depth) {
+    const n = normalize3(dir);
+    const ref = Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const t1 = normalize3(cross3(n, ref));
+    const t2 = normalize3(cross3(n, t1));
+    const halfW = (width * 0.5) / PLANET_RADIUS_M;
+    const halfD = (depth * 0.5) / PLANET_RADIUS_M;
+
+    let minR = sampleSurfaceAtDirection(n).radius;
+    const offsets = [
+      [halfW, halfD],
+      [halfW, -halfD],
+      [-halfW, halfD],
+      [-halfW, -halfD],
+    ];
+    for (let i = 0; i < offsets.length; i += 1) {
+      const [ox, oz] = offsets[i];
+      const cDir = normalize3([
+        n[0] + t1[0] * ox + t2[0] * oz,
+        n[1] + t1[1] * ox + t2[1] * oz,
+        n[2] + t1[2] * ox + t2[2] * oz,
+      ]);
+      minR = Math.min(minR, sampleSurfaceAtDirection(cDir).radius);
+    }
+
+    const halfDiag = Math.hypot(width * 0.5, depth * 0.5);
+    const sagitta = minR - Math.sqrt(Math.max(1.0, minR * minR - halfDiag * halfDiag));
+    const baseRadius = clamp(minR - sagitta - 0.38, PLANET_RADIUS_M * 0.45, PLANET_RADIUS_M + 7.5);
+    const normal = sampleSurfaceNormalAtDirection(n, Math.max(0.9, Math.min(width, depth) * 0.5));
+    return { baseRadius, normal };
+  }
+
+  /** Re-seat & re-align spherical buildings onto the current (possibly cratered) surface */
+  function refreshSphereBuildingSeats() {
+    if (topology !== "sphere") return false;
+    let changed = false;
+    for (let i = 0; i < buildings.length; i += 1) {
+      const b = buildings[i];
+      if (b.topology !== "sphere" || !Array.isArray(b.dir)) continue;
+      const seat = computeSphereBuildingSeat(b.dir, b.width, b.depth);
+      const prevNorm = Array.isArray(b.normal) ? b.normal : b.dir;
+      const radiusDelta = Math.abs((b.baseRadius ?? 0) - seat.baseRadius);
+      const normalDelta =
+        Math.abs(prevNorm[0] - seat.normal[0]) +
+        Math.abs(prevNorm[1] - seat.normal[1]) +
+        Math.abs(prevNorm[2] - seat.normal[2]);
+      if (radiusDelta > 1e-4 || normalDelta > 1e-4) {
+        b.baseRadius = seat.baseRadius;
+        b.normal = seat.normal;
+        changed = true;
+      }
+    }
+    if (changed) buildingVersion += 1;
+    return changed;
+  }
+
+  /**
    * Sample deformed Worms-3D terrain elevation + thermal/melt field at `(x, z)`.
    */
   function sampleTerrainAtXZ(x, z, { includeBuildings = true } = {}) {
@@ -656,24 +752,29 @@ export function createUlgPlanetaryEngine({
                 : [0x6d757d, 0x7b7168, 0x5c6670][idx % 3],
           windowColorHex: accentPalette[idx % accentPalette.length],
           hasSpire: preset.biome === "city" && floors >= 6,
+          normal: [0, 1, 0],
           sectorId: directionToSectorId([x, baseY, z]),
         });
       }
     } else {
-      // Spherical outpost towers / orbital domes anchored radially on the sphere
+      // Spherical outpost towers anchored flush and perpendicular to the planet surface
       for (let i = 0; i < count; i += 1) {
         const dir = getFibonacciSpawnDirection(i * 2 + 1, count * 2 + 3);
-        const surf = sampleSurfaceAtDirection(dir);
+        const width = 2.4 + rng() * 1.2;
+        const depth = 2.4 + rng() * 1.2;
+        const floors = 2 + Math.floor(rng() * 3);
+        const seat = computeSphereBuildingSeat(dir, width, depth);
         buildings.push({
           id: `outpost-${i + 1}`,
           topology: "sphere",
           style: preset.biome,
           dir,
-          baseRadius: surf.radius - 0.2,
-          width: 2.4 + rng() * 1.4,
-          depth: 2.4 + rng() * 1.4,
-          floors: 2 + Math.floor(rng() * 3),
-          intactFloors: 2 + Math.floor(rng() * 3),
+          normal: seat.normal,
+          baseRadius: seat.baseRadius,
+          width,
+          depth,
+          floors,
+          intactFloors: floors,
           floorHeight: 1.55,
           colorHex: preset.rimColorHex,
           windowColorHex: preset.accentColorHex,
@@ -706,10 +807,12 @@ export function createUlgPlanetaryEngine({
         const dy = Math.max(0, Math.abs(impactPos[1] - midY) - b.intactFloors * b.floorHeight * 0.5);
         dist = Math.hypot(dx, dy, dz);
       } else {
+        const bNorm = Array.isArray(b.normal) ? b.normal : b.dir;
+        const halfHeight = (b.intactFloors * b.floorHeight) * 0.5;
         const bPos = [
-          b.dir[0] * (b.baseRadius + 1.5),
-          b.dir[1] * (b.baseRadius + 1.5),
-          b.dir[2] * (b.baseRadius + 1.5),
+          b.dir[0] * b.baseRadius + bNorm[0] * halfHeight,
+          b.dir[1] * b.baseRadius + bNorm[1] * halfHeight,
+          b.dir[2] * b.baseRadius + bNorm[2] * halfHeight,
         ];
         dist = len3(impactPos[0] - bPos[0], impactPos[1] - bPos[1], impactPos[2] - bPos[2]);
       }
@@ -844,6 +947,7 @@ export function createUlgPlanetaryEngine({
     }
 
     terrainVersion += 1;
+    refreshSphereBuildingSeats();
 
     // Advance ULG 2.0 conservative continuum operator on every impact & update RLVR receipt
     const stepOut = continuumOp.step(5e-4, 2);
@@ -2125,6 +2229,7 @@ export function createUlgPlanetaryEngine({
     getTerrainVersion: () => terrainVersion,
     getBuildingVersion: () => buildingVersion,
     sampleSurfaceAtDirection,
+    sampleSurfaceNormalAtDirection,
     sampleTerrainAtXZ,
     projectToSurface,
     getSpawnForSlot,

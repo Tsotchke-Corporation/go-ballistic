@@ -201,11 +201,6 @@ export function createBuildingFacadeTextures(baseHex = 0x1e293b, windowHex = 0x0
         }
       }
     }
-    // Neon cornice stripe along top edge
-    cCtx.fillStyle = winCss;
-    cCtx.fillRect(0, 2, w, 4);
-    eCtx.fillStyle = winCss;
-    eCtx.fillRect(0, 2, w, 4);
   }
 
   const map = new THREE.CanvasTexture(colorCanvas);
@@ -649,10 +644,29 @@ export function createDestructibleBuildingVisual(bldg) {
   const roofTrim = new THREE.Mesh(trimGeo, trimMat);
   group.add(roofTrim);
 
+  // Structural foundation plinth on spherical planets so bases sit flush into curved crust
+  let plinth = null;
+  let plinthGeo = null;
+  let plinthMat = null;
+  if (bldg.topology === "sphere") {
+    plinthGeo = new THREE.BoxGeometry(bldg.width + 0.28, 0.9, bldg.depth + 0.28);
+    plinthMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(bldg.colorHex).multiplyScalar(0.55),
+      roughness: 0.82,
+      metalness: 0.45,
+    });
+    plinth = new THREE.Mesh(plinthGeo, plinthMat);
+    plinth.position.y = -0.1;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    group.add(plinth);
+  }
+
   // Optional spire beacon on tall skyscrapers
   let spire = null;
+  let spireGeo = null;
   if (bldg.hasSpire) {
-    const spireGeo = new THREE.CylinderGeometry(0.06, 0.18, 3.2, 6);
+    spireGeo = new THREE.CylinderGeometry(0.06, 0.18, 3.2, 6);
     spire = new THREE.Mesh(spireGeo, trimMat);
     group.add(spire);
   }
@@ -669,7 +683,7 @@ export function createDestructibleBuildingVisual(bldg) {
   rubble.position.y = 0.65;
   group.add(rubble);
 
-  function syncFloors(intactFloors) {
+  function syncFloors(intactFloors, totalFloors = bldg.floors) {
     if (intactFloors <= 0) {
       bodyMesh.visible = false;
       roofTrim.visible = false;
@@ -681,13 +695,13 @@ export function createDestructibleBuildingVisual(bldg) {
     bodyMesh.visible = true;
     bodyMesh.scale.y = h;
     bodyMesh.position.y = h * 0.5;
-    roofTrim.visible = intactFloors === bldg.floors;
+    roofTrim.visible = intactFloors === totalFloors;
     roofTrim.position.y = h;
     if (spire) {
-      spire.visible = intactFloors === bldg.floors;
+      spire.visible = intactFloors === totalFloors;
       spire.position.y = h + 1.6;
     }
-    rubble.visible = intactFloors < bldg.floors;
+    rubble.visible = intactFloors < totalFloors;
     if (map) {
       map.repeat.set(1, Math.max(1, intactFloors * 0.5));
     }
@@ -696,16 +710,59 @@ export function createDestructibleBuildingVisual(bldg) {
     }
   }
 
-  // Place building onto either terrain (X, baseY, Z) or sphere surface
-  if (bldg.topology === "terrain") {
-    group.position.set(bldg.x, bldg.baseY, bldg.z);
-  } else if (Array.isArray(bldg.dir)) {
-    const up = new THREE.Vector3(bldg.dir[0], bldg.dir[1], bldg.dir[2]).normalize();
-    group.position.copy(up.clone().multiplyScalar(bldg.baseRadius));
-    group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+  function syncTransform(nextBldg) {
+    // Keep terrain buildings vertical (+Y); orient spherical buildings strictly perpendicular
+    // to the planet's outward surface normal using a right-handed orthonormal basis.
+    if (nextBldg.topology === "terrain") {
+      group.position.set(nextBldg.x, nextBldg.baseY, nextBldg.z);
+      group.quaternion.identity();
+    } else if (Array.isArray(nextBldg.dir)) {
+      const radialDir = new THREE.Vector3(
+        nextBldg.dir[0],
+        nextBldg.dir[1],
+        nextBldg.dir[2],
+      ).normalize();
+      const up =
+        Array.isArray(nextBldg.normal) && nextBldg.normal.length === 3
+          ? new THREE.Vector3(
+              nextBldg.normal[0],
+              nextBldg.normal[1],
+              nextBldg.normal[2],
+            ).normalize()
+          : radialDir;
+      group.position.copy(radialDir.clone().multiplyScalar(nextBldg.baseRadius));
+      const ref =
+        Math.abs(up.y) > 0.92 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+      const forward = new THREE.Vector3().crossVectors(ref, up).normalize();
+      const right = new THREE.Vector3().crossVectors(up, forward).normalize();
+      const rotMat = new THREE.Matrix4().makeBasis(right, up, forward);
+      group.quaternion.setFromRotationMatrix(rotMat);
+    }
   }
 
-  syncFloors(bldg.intactFloors);
+  function dispose() {
+    bodyGeo.dispose();
+    sideMat.dispose();
+    roofMat.dispose();
+    trimGeo.dispose();
+    trimMat.dispose();
+    if (plinthGeo) plinthGeo.dispose();
+    if (plinthMat) plinthMat.dispose();
+    if (spireGeo) spireGeo.dispose();
+    rubbleGeo.dispose();
+    rubbleMat.dispose();
+    if (map) map.dispose();
+    if (emissiveMap) emissiveMap.dispose();
+  }
 
-  return { group, syncFloors };
+  syncTransform(bldg);
+  syncFloors(bldg.intactFloors, bldg.floors);
+
+  return {
+    group,
+    syncFloors,
+    syncTransform,
+    dispose,
+    signature: `${bldg.topology}:${bldg.style}:${bldg.width.toFixed(3)}:${bldg.depth.toFixed(3)}:${bldg.floors}:${bldg.hasSpire}`,
+  };
 }

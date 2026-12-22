@@ -44,9 +44,10 @@ export const KEY_BINDINGS = {
   NEXT_WEAPON: ']',
   PREV_WEAPON: '[',
   
-  // Debug
+  // Debug & Audio
   TOGGLE_DEBUG: 'F3',
   TOGGLE_HUD: 'h',
+  TOGGLE_MUSIC_MUTE: 'm',
 };
 
 export const MOVEMENT_KEYS = [

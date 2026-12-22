@@ -19,6 +19,7 @@ export const useSettingsStore = create(
       sfxVolume: 1.0,
       musicVolume: 0.6,
       muted: false,
+      musicMuted: false,
       
       // Control settings
       mouseSensitivity: 1.0,
@@ -77,6 +78,10 @@ export const useSettingsStore = create(
       setMusicVolume: (volume) => set({ musicVolume: Math.max(0, Math.min(1, volume)) }),
       
       toggleMute: () => set((state) => ({ muted: !state.muted })),
+
+      setMusicMuted: (musicMuted) => set({ musicMuted: Boolean(musicMuted) }),
+
+      toggleMusicMute: () => set((state) => ({ musicMuted: !state.musicMuted })),
       
       // Actions - Controls
       updateControls: (settings) => set((state) => ({
@@ -131,6 +136,7 @@ export const useSettingsStore = create(
         sfxVolume: 1.0,
         musicVolume: 0.6,
         muted: false,
+        musicMuted: false,
         mouseSensitivity: 1.0,
         invertY: false,
         invertX: false,
@@ -151,6 +157,7 @@ export const useSettingsStore = create(
         sfxVolume: state.sfxVolume,
         musicVolume: state.musicVolume,
         muted: state.muted,
+        musicMuted: state.musicMuted,
         mouseSensitivity: state.mouseSensitivity,
         invertY: state.invertY,
         invertX: state.invertX,

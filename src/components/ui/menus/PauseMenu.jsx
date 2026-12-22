@@ -3,6 +3,7 @@ import { useGameStore } from '../../../state/stores/gameStore';
 import { useAudio } from '../../../hooks/useAudio';
 import Button from '../common/Button';
 import Modal from '../common/Modal';
+import MusicMuteButton from '../common/MusicMuteButton';
 import './PauseMenu.css';
 
 /**
@@ -43,6 +44,7 @@ export default function PauseMenu() {
           <Button onClick={handleResume} size="large" fullWidth>
             Resume Game
           </Button>
+          <MusicMuteButton variant="menu" />
           <Button onClick={handleSettings} variant="tertiary" fullWidth>
             Settings
           </Button>

@@ -8,6 +8,7 @@ import {
 } from "../../../engine/scorchedArsenal.js";
 import { getPlanetPreset } from "../../../engine/ulgMaterialCatalog.js";
 import Button from "../common/Button";
+import MusicMuteButton from "../common/MusicMuteButton";
 import "./ArmoryShop.css";
 
 /**
@@ -54,11 +55,14 @@ export default function ArmoryShop({ onReadyDeploy }) {
             </div>
             <h1 className="armory-title">GO BALLISTIC ARMORY &amp; BLACK MARKET</h1>
           </div>
-          <div className="armory-bank">
-            <span className="bank-label">AVAILABLE FUNDS</span>
-            <span className="bank-amount" data-testid="armory-cash">
-              ${cash.toLocaleString()}
-            </span>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <MusicMuteButton variant="pill" />
+            <div className="armory-bank">
+              <span className="bank-label">AVAILABLE FUNDS</span>
+              <span className="bank-amount" data-testid="armory-cash">
+                ${cash.toLocaleString()}
+              </span>
+            </div>
           </div>
         </div>
 

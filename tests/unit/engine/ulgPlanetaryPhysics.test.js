@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import * as THREE from "three";
 import { describe, it, expect } from "vitest";
 import {
   PLANET_LIST,
@@ -14,6 +15,7 @@ import {
   createUlgPlanetaryEngine,
   getFibonacciSpawnDirection,
 } from "../../../src/engine/ulgPlanetaryPhysics.js";
+import { createDestructibleBuildingVisual } from "../../../src/renderer/proceduralVisuals.js";
 import {
   SCORCHED_ACCESSORY_LIST,
   SCORCHED_WEAPON_LIST,
@@ -238,6 +240,97 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
       for (let j = i + 1; j < dirs.length; j += 1) {
         const dot = dirs[i][0] * dirs[j][0] + dirs[i][1] * dirs[j][1] + dirs[i][2] * dirs[j][2];
         expect(dot).toBeLessThan(0.82);
+      }
+    }
+  });
+
+  it("seats spherical planet buildings flush and perpendicular to the crust, re-aligns after craters, and keeps terrain buildings vertical", () => {
+    const sphereWorlds = PLANET_LIST.filter((p) => p.topology === "sphere");
+    expect(sphereWorlds.length).toBe(5);
+
+    for (const preset of sphereWorlds) {
+      const eng = createUlgPlanetaryEngine({ planetId: preset.id, mode: "pvp", seed: 20261222 });
+      const bldgs = eng.getBuildings();
+      expect(bldgs.length).toBeGreaterThanOrEqual(6);
+
+      for (const b of bldgs) {
+        // Regression check: intactFloors matches floors at spawn
+        expect(b.intactFloors).toBe(b.floors);
+        expect(b.normal).toHaveLength(3);
+
+        // Undeformed sphere normal is strictly radial (perpendicular to planet surface)
+        const dot = b.normal[0] * b.dir[0] + b.normal[1] * b.dir[1] + b.normal[2] * b.dir[2];
+        expect(dot).toBeGreaterThan(0.9999);
+
+        // All 4 base corners sit inside the sphere radius (flush seating, zero hover gap)
+        const halfDiag = Math.hypot(b.width * 0.5, b.depth * 0.5);
+        const cornerRadius = Math.hypot(b.baseRadius, halfDiag);
+        expect(cornerRadius).toBeLessThan(PLANET_RADIUS_M);
+
+        // Visual mesh +Y aligns strictly with building outward normal
+        const vis = createDestructibleBuildingVisual(b);
+        const worldUp = new THREE.Vector3(0, 1, 0).applyQuaternion(vis.group.quaternion).normalize();
+        const expectedUp = new THREE.Vector3(b.normal[0], b.normal[1], b.normal[2]).normalize();
+        expect(worldUp.dot(expectedUp)).toBeGreaterThan(0.999999);
+        vis.dispose();
+      }
+    }
+
+    // Crater off-center next to a spherical outpost re-seats baseRadius & tilts normal onto crater wall
+    const mars = createUlgPlanetaryEngine({ planetId: "mars-ferrite", mode: "pvp", seed: 20261222 });
+    const outpost = mars.getBuildings()[0];
+    const baseBefore = outpost.baseRadius;
+    const normBefore = [...outpost.normal];
+    const versionBefore = mars.getBuildingVersion();
+
+    // Offset slightly tangentially from outpost.dir so the crater creates a sloped wall under it
+    const ref = Math.abs(outpost.dir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const t = [
+      outpost.dir[1] * ref[2] - outpost.dir[2] * ref[1],
+      outpost.dir[2] * ref[0] - outpost.dir[0] * ref[2],
+      outpost.dir[0] * ref[1] - outpost.dir[1] * ref[0],
+    ];
+    const tLen = Math.hypot(t[0], t[1], t[2]) || 1;
+    const offsetDir = [
+      outpost.dir[0] + (t[0] / tLen) * 0.16,
+      outpost.dir[1] + (t[1] / tLen) * 0.16,
+      outpost.dir[2] + (t[2] / tLen) * 0.16,
+    ];
+    mars.applyCraterStamp({
+      id: "mars-slope-crater",
+      dir: offsetDir,
+      weaponId: "nuke",
+      shooterId: "pilot-1",
+    });
+
+    expect(mars.getBuildingVersion()).toBeGreaterThan(versionBefore);
+    expect(outpost.baseRadius).toBeLessThan(baseBefore);
+    const tiltDot =
+      outpost.normal[0] * normBefore[0] +
+      outpost.normal[1] * normBefore[1] +
+      outpost.normal[2] * normBefore[2];
+    expect(tiltDot).toBeLessThan(0.999);
+    expect(tiltDot).toBeGreaterThan(0.5);
+
+    // Visual syncTransform tracks the updated crater-aligned normal
+    const vis = createDestructibleBuildingVisual({ ...outpost, normal: normBefore, baseRadius: baseBefore });
+    vis.syncTransform(outpost);
+    const updatedUp = new THREE.Vector3(0, 1, 0).applyQuaternion(vis.group.quaternion).normalize();
+    const craterNormal = new THREE.Vector3(...outpost.normal).normalize();
+    expect(updatedUp.dot(craterNormal)).toBeGreaterThan(0.999999);
+    vis.dispose();
+
+    // Terrain worlds remain strictly vertical (+Y)
+    for (const preset of PLANET_LIST.filter((p) => p.topology === "terrain")) {
+      const eng = createUlgPlanetaryEngine({ planetId: preset.id, mode: "pvp", seed: 20261222 });
+      for (const b of eng.getBuildings()) {
+        expect(b.normal).toEqual([0, 1, 0]);
+        const visT = createDestructibleBuildingVisual(b);
+        const upT = new THREE.Vector3(0, 1, 0).applyQuaternion(visT.group.quaternion);
+        expect(upT.x).toBeCloseTo(0, 6);
+        expect(upT.y).toBeCloseTo(1, 6);
+        expect(upT.z).toBeCloseTo(0, 6);
+        visT.dispose();
       }
     }
   });

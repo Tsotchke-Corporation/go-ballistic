@@ -168,6 +168,45 @@ async function run() {
       throw new Error(`Expected active wind HUD on Neo-Metropolis, got '${windText1}'`);
     }
 
+    // 2b. Verify HUD music mute toggle button works and updates aria-pressed cleanly
+    const muteBtn = page1.locator('[data-testid="music-mute-btn"]');
+    const beforeMute = await muteBtn.getAttribute("aria-pressed");
+    if (beforeMute !== "false") {
+      throw new Error(`Expected music mute button to start unmuted, got aria-pressed='${beforeMute}'`);
+    }
+    await muteBtn.click();
+    const afterMute = await muteBtn.getAttribute("aria-pressed");
+    if (afterMute !== "true") {
+      throw new Error(`Expected music mute button to become muted after click, got aria-pressed='${afterMute}'`);
+    }
+    await muteBtn.click();
+    const afterUnmute = await muteBtn.getAttribute("aria-pressed");
+    if (afterUnmute !== "false") {
+      throw new Error(`Expected music mute button to unmute on second click, got aria-pressed='${afterUnmute}'`);
+    }
+
+    // 2c. Verify spherical planet buildings stand perpendicular to the planet crust
+    const spherePage = await context.newPage();
+    spherePage.on("pageerror", (err) => pageErrors.push(`sphere pageerror: ${err.message}`));
+    await spherePage.goto(`${baseUrl}?room=SPHERE-CHECK&planet=obsidian-iron&mode=solo&e2e=1`, {
+      waitUntil: "domcontentloaded",
+    });
+    const sphereBuildings = await waitForCondition(
+      () =>
+        spherePage.evaluate(() => {
+          const list = window.__goBallisticDebug?.getBuildingVisualStates?.();
+          return Array.isArray(list) && list.length >= 6 ? list : null;
+        }),
+      15_000,
+      "Obsidian Iron spherical buildings initialization",
+    );
+    for (const b of sphereBuildings) {
+      if (b.alignmentDot < 0.999 || b.intactFloors !== b.floors) {
+        throw new Error(`Spherical building misaligned or broken at spawn: ${JSON.stringify(b)}`);
+      }
+    }
+    await spherePage.close();
+
     // 3. Buy a Baby Nuke in economy, activate Energy Shield, and fire into Neo-Metropolis!
     const boughtAndFired = await page1.evaluate(() => {
       const bought = window.__goBallisticDebug.buyWeapon("baby-nuke");

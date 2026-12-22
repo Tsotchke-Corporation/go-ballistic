@@ -21,6 +21,7 @@ import SettingsMenu from "./components/ui/menus/SettingsMenu";
 import PauseMenu from "./components/ui/menus/PauseMenu";
 import DefeatScreen from "./components/ui/menus/DefeatScreen";
 import CreditsScreen from "./components/ui/menus/CreditsScreen";
+import MusicMuteButton from "./components/ui/common/MusicMuteButton";
 import "./App.css";
 
 function App() {
@@ -146,6 +147,22 @@ function App() {
   }, [gameStatus, audio]);
 
   useEffect(() => () => audio.stopMusic(), [audio]);
+
+  // Global keyboard shortcut [M] to mute/unmute music on any screen after Splash
+  useEffect(() => {
+    if (showSplash) return;
+    const handleMusicKey = (event) => {
+      if (event.target?.tagName === "INPUT" || event.target?.tagName === "TEXTAREA") return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key.toLowerCase() === "m") {
+        event.preventDefault();
+        useSettingsStore.getState().toggleMusicMute();
+        audio.playSFX("ui-click", { volume: 0.16 });
+      }
+    };
+    window.addEventListener("keydown", handleMusicKey);
+    return () => window.removeEventListener("keydown", handleMusicKey);
+  }, [showSplash, audio]);
 
   useEffect(() => {
     if (gameStatus !== "playing") return;
@@ -391,7 +408,14 @@ function App() {
 
   // Screen routing
   if (showSplash) return <SplashScreen onStart={handleSplashComplete} />;
-  if (gameStatus === "menu") return <MainMenu />;
+  if (gameStatus === "menu") {
+    return (
+      <>
+        <MainMenu />
+        <MusicMuteButton variant="floating" />
+      </>
+    );
+  }
   if (gameStatus === "lobby") {
     return (
       <MultiplayerLobby
@@ -406,8 +430,22 @@ function App() {
     return <ArmoryShop onReadyDeploy={handleDeployRound} />;
   }
   if (gameStatus === "settings") return <SettingsMenu />;
-  if (gameStatus === "defeat") return <DefeatScreen reason={defeatReason} />;
-  if (gameStatus === "credits") return <CreditsScreen />;
+  if (gameStatus === "defeat") {
+    return (
+      <>
+        <DefeatScreen reason={defeatReason} />
+        <MusicMuteButton variant="floating" />
+      </>
+    );
+  }
+  if (gameStatus === "credits") {
+    return (
+      <>
+        <CreditsScreen />
+        <MusicMuteButton variant="floating" />
+      </>
+    );
+  }
 
   const activeWeaponSpec = getWeaponSpec(currentWeapon);
   const activeAmmo = activeWeaponSpec.infinite ? "∞" : (inventory.weapons[activeWeaponSpec.id] || 0);
@@ -618,6 +656,8 @@ function App() {
               {volleyLocked ? "VOLLEY LOCKED · WAITING FOR PEERS" : "SYNC VOLLEY · LOCK YOUR SHOT"}
             </div>
           )}
+
+          <MusicMuteButton variant="pill" />
         </div>
 
         {multiplayerStatus.killFeed?.length > 0 && (
@@ -938,7 +978,7 @@ function App() {
             <p><strong>1–9 or [ / ]:</strong> Switch Scorched Earth weapons</p>
             <p><strong>Q / E:</strong> Azimuth · <strong>R / F:</strong> Elevation · <strong>T / G:</strong> Power</p>
             <p><strong>V:</strong> Activate Shield · <strong>B:</strong> Use Battery (+40 HP) · <strong>C:</strong> Center Camera</p>
-            <p><strong>Tab:</strong> PeerCompute Roster · <strong>H:</strong> Help · <strong>ESC:</strong> Pause</p>
+            <p><strong>Tab:</strong> PeerCompute Roster · <strong>M:</strong> Mute Music · <strong>H:</strong> Help · <strong>ESC:</strong> Pause</p>
             <button type="button" className="hud-fire-btn" onClick={() => setShowHelp(false)}>
               CLOSE
             </button>

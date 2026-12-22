@@ -13,6 +13,7 @@ import {
   normalizeRoomCode,
 } from "../../../net/ObliterateMultiplayer.js";
 import Button from "../common/Button";
+import MusicMuteButton from "../common/MusicMuteButton";
 import "./MultiplayerLobby.css";
 
 export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOpenShop }) {
@@ -89,9 +90,12 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
               Scorched Earth × Worms 3D · ULG 2.0 Continuum Physics · PeerCompute P2P Mesh
             </p>
           </div>
-          <Button variant="secondary" size="small" onClick={() => setGameStatus("menu")}>
-            Back
-          </Button>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <MusicMuteButton variant="pill" />
+            <Button variant="secondary" size="small" onClick={() => setGameStatus("menu")}>
+              Back
+            </Button>
+          </div>
         </div>
 
         <div className="mp-lobby-grid">

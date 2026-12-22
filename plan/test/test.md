@@ -26,6 +26,9 @@ gates below before integration into `master`.
   late-joiner catch-up.
 - `tests/unit/stores/gameStore.test.js` — Zustand match state, Armory
   transactions, shield activation, and round progression.
+- `tests/unit/audio/musicMute.test.jsx` — `MusicComposer` music-only mute,
+  SFX/AudioContext preservation, track resume, `useSettingsStore` persistence,
+  and `MusicMuteButton` UI toggle.
 - `tests/unit/constants/constants.test.js` & `tests/unit/utils/math.test.js` —
   Core game constants, trajectory, targeting, and spherical math utilities.
 

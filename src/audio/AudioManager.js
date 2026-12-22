@@ -17,16 +17,18 @@ class AudioManager {
    * Must be called after user interaction (browser requirement)
    */
   async init(settings = {}) {
-    if (this.initialized) return;
-    
-    console.log('Initializing Audio Manager...');
+    if (this.initialized) {
+      this.musicComposer.init(settings);
+      return true;
+    }
+
     this.initialized = true;
-    
+
     // Initialize music composer with current settings
     this.musicComposer.init(settings);
-    
+
     this.loadSounds();
-    
+
     return true;
   }
 
@@ -59,8 +61,14 @@ class AudioManager {
 
     // Ensure context and gain nodes exist
     if (!this.musicComposer.context || !this.musicComposer.sfxGain) {
-      console.warn('Audio context not ready, skipping SFX');
       return;
+    }
+
+    if (
+      this.musicComposer.context.state === 'suspended' &&
+      typeof this.musicComposer.context.resume === 'function'
+    ) {
+      this.musicComposer.context.resume().catch(() => {});
     }
 
     // Share MusicComposer's context and sfx gain node
@@ -139,11 +147,27 @@ class AudioManager {
   }
 
   /**
-   * Mute all audio
+   * Mute all audio (master mute)
    * @param {boolean} muted - Mute state
    */
   mute(muted) {
-    this.musicComposer.setMasterVolume(muted ? 0 : 1);
+    this.musicComposer.setMuted(muted);
+  }
+
+  /**
+   * Mute or unmute background music only (SFX remains active)
+   * @param {boolean} muted - Music mute state
+   */
+  setMusicMuted(muted) {
+    this.musicComposer.setMusicMuted(muted);
+  }
+
+  /**
+   * Query whether background music is currently muted
+   * @returns {boolean}
+   */
+  isMusicMuted() {
+    return Boolean(this.musicComposer.musicMuted);
   }
   
   /**

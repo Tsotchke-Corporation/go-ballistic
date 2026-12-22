@@ -820,17 +820,27 @@ export function createObliterateArena({
     const seen = new Set();
     for (const b of bList) {
       seen.add(b.id);
+      const expectedSig = `${b.topology}:${b.style}:${b.width.toFixed(3)}:${b.depth.toFixed(3)}:${b.floors}:${b.hasSpire}`;
       let vis = buildingVisuals.get(b.id);
+      if (vis && vis.signature !== expectedSig) {
+        scene.remove(vis.group);
+        vis.dispose?.();
+        buildingVisuals.delete(b.id);
+        vis = null;
+      }
       if (!vis) {
         vis = createDestructibleBuildingVisual(b);
         scene.add(vis.group);
         buildingVisuals.set(b.id, vis);
+      } else {
+        vis.syncTransform?.(b);
       }
-      vis.syncFloors(b.intactFloors);
+      vis.syncFloors(b.intactFloors, b.floors);
     }
     for (const [id, vis] of buildingVisuals.entries()) {
       if (!seen.has(id)) {
         scene.remove(vis.group);
+        vis.dispose?.();
         buildingVisuals.delete(id);
       }
     }
@@ -1952,6 +1962,11 @@ export function createObliterateArena({
       physics.setWind(windVec);
     }
     store.getState().setWindVec(physics.getWind());
+    for (const vis of buildingVisuals.values()) {
+      scene.remove(vis.group);
+      vis.dispose?.();
+    }
+    buildingVisuals.clear();
     rebuildWorldSurfaceGeometry();
     syncBuildingVisuals();
     syncTargetVisuals();
@@ -2300,6 +2315,27 @@ export function createObliterateArena({
         store.getState().setGameStatus("shop");
         if (isMultiplayer) multiplayer.broadcastPhaseChange({ matchPhase: "shop" });
       },
+      getBuildingVisualStates: () =>
+        physics.getBuildings().map((b) => {
+          const vis = buildingVisuals.get(b.id);
+          const worldUp = new THREE.Vector3(0, 1, 0);
+          if (vis) worldUp.applyQuaternion(vis.group.quaternion).normalize();
+          const expectedUp = Array.isArray(b.normal)
+            ? new THREE.Vector3(b.normal[0], b.normal[1], b.normal[2]).normalize()
+            : Array.isArray(b.dir)
+              ? new THREE.Vector3(b.dir[0], b.dir[1], b.dir[2]).normalize()
+              : new THREE.Vector3(0, 1, 0);
+          return {
+            id: b.id,
+            topology: b.topology,
+            floors: b.floors,
+            intactFloors: b.intactFloors,
+            baseRadius: b.baseRadius ?? null,
+            worldUp: [worldUp.x, worldUp.y, worldUp.z],
+            expectedUp: [expectedUp.x, expectedUp.y, expectedUp.z],
+            alignmentDot: worldUp.dot(expectedUp),
+          };
+        }),
       resetRound: () => resetArenaRound(),
     };
     window.__goBallisticDebug = debugHandle;
@@ -2339,6 +2375,11 @@ export function createObliterateArena({
       disposed = true;
       if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
+      for (const vis of buildingVisuals.values()) {
+        scene.remove(vis.group);
+        vis.dispose?.();
+      }
+      buildingVisuals.clear();
       controls.dispose();
       await multiplayer.disconnect().catch(() => {});
       gpuAccel?.destroy?.();

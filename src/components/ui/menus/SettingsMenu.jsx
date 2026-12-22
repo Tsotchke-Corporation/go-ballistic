@@ -56,6 +56,18 @@ export default function SettingsMenu() {
             max={100}
             unit="%"
           />
+          <div className="toggle-row">
+            <span>Mute Music</span>
+            <button
+              type="button"
+              className={`toggle-button ${settings.musicMuted ? 'active' : ''}`}
+              onClick={settings.toggleMusicMute}
+              aria-pressed={settings.musicMuted}
+              data-testid="settings-music-mute-toggle"
+            >
+              {settings.musicMuted ? 'MUTED' : 'ON'}
+            </button>
+          </div>
           <Slider
             label="SFX Volume"
             value={Math.round(settings.sfxVolume * 100)}

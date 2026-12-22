@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { audioManager } from '../audio/AudioManager';
+import { useSettingsStore } from '../state/stores/settingsStore';
 import './SplashScreen.css';
 
 /**
@@ -11,10 +12,18 @@ export default function SplashScreen({ onStart }) {
 
   const handleStart = async () => {
     setLoading(true);
-    
-    // Initialize audio system
-    await audioManager.init();
-    
+
+    // Initialize audio system with persisted user audio preferences
+    const { masterVolume, musicVolume, sfxVolume, muted, musicMuted } =
+      useSettingsStore.getState();
+    await audioManager.init({
+      masterVolume,
+      musicVolume,
+      sfxVolume,
+      muted,
+      musicMuted,
+    });
+
     // Small delay to ensure everything is ready
     setTimeout(() => {
       onStart();

@@ -73,10 +73,72 @@ export class MusicComposer {
     this.isPlaying = false;
     this.currentTrack = null;
     this.tempo = 120; // BPM
-    this.volume = 0.15; // Default music volume
+    this.baseNoteVolume = 0.15; // Base amplitude per voice before bus gain
+    this.volume = 0.6; // User music volume (0-1)
+    this.masterVolume = 0.7; // User master volume (0-1)
+    this.sfxVolume = 1.0; // User SFX volume (0-1)
+    this.muted = false; // Master mute
+    this.musicMuted = false; // Music-only mute (leaves SFX audible)
     this.initialized = false;
     this.loopTimeout = null; // Track the setTimeout for looping
+    this.activeMusicNodes = new Set(); // Track scheduled music oscillators for instant stop/mute
     this.masterGain = null; // Persistent master gain node for volume control
+    this.musicGain = null;
+    this.sfxGain = null;
+  }
+
+  /**
+   * Apply current master/music/SFX volume and mute states to live Web Audio gain nodes.
+   */
+  applyGainSettings() {
+    if (!this.context) return;
+    const now = this.context.currentTime;
+    const effMaster = this.muted ? 0 : this.masterVolume;
+    const effMusic = this.musicMuted ? 0 : this.volume;
+    const effSfx = this.sfxVolume;
+
+    if (this.masterGain) {
+      try {
+        this.masterGain.gain.setValueAtTime(effMaster, now);
+      } catch (e) {
+        console.error('Error updating master gain:', e);
+      }
+    }
+    if (this.musicGain) {
+      try {
+        this.musicGain.gain.setValueAtTime(effMusic, now);
+      } catch (e) {
+        console.error('Error updating music gain:', e);
+      }
+    }
+    if (this.sfxGain) {
+      try {
+        this.sfxGain.gain.setValueAtTime(effSfx, now);
+      } catch (e) {
+        console.error('Error updating SFX gain:', e);
+      }
+    }
+  }
+
+  /**
+   * Stop all scheduled music oscillators and cancel pending loop timer without closing AudioContext
+   * (preserving SFX playback and gain buses).
+   */
+  stopActiveMusicNodes() {
+    if (this.loopTimeout) {
+      clearTimeout(this.loopTimeout);
+      this.loopTimeout = null;
+    }
+    for (const osc of this.activeMusicNodes) {
+      try {
+        osc.onended = null;
+        osc.stop();
+        osc.disconnect();
+      } catch {
+        // oscillator may already have ended
+      }
+    }
+    this.activeMusicNodes.clear();
   }
 
   /**
@@ -84,33 +146,46 @@ export class MusicComposer {
    * Should be called after user interaction due to browser policies
    */
   init(settings = {}) {
-    if (this.initialized) return;
-    
+    if (settings.masterVolume !== undefined) {
+      this.masterVolume = Math.max(0, Math.min(1, settings.masterVolume));
+    }
+    if (settings.musicVolume !== undefined) {
+      this.volume = Math.max(0, Math.min(1, settings.musicVolume));
+    }
+    if (settings.sfxVolume !== undefined) {
+      this.sfxVolume = Math.max(0, Math.min(1, settings.sfxVolume));
+    }
+    if (settings.muted !== undefined) {
+      this.muted = Boolean(settings.muted);
+    }
+    if (settings.musicMuted !== undefined) {
+      this.musicMuted = Boolean(settings.musicMuted);
+    }
+
+    if (this.initialized && this.context) {
+      this.applyGainSettings();
+      return;
+    }
+
     try {
-      this.context = new (window.AudioContext || window.webkitAudioContext)();
-      
-      // Get initial volume values from settings or use defaults
-      const masterVol = settings.masterVolume !== undefined ? settings.masterVolume : 1.0;
-      const musicVol = settings.musicVolume !== undefined ? settings.musicVolume / 0.15 : 1.0;
-      const sfxVol = settings.sfxVolume !== undefined ? settings.sfxVolume : 1.0;
-      
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      this.context = new AudioCtx();
+
       // Create master gain node for ALL audio (music + SFX)
       this.masterGain = this.context.createGain();
-      this.masterGain.gain.setValueAtTime(masterVol, this.context.currentTime);
       this.masterGain.connect(this.context.destination);
-      
+
       // Create music bus
       this.musicGain = this.context.createGain();
-      this.musicGain.gain.setValueAtTime(musicVol, this.context.currentTime);
       this.musicGain.connect(this.masterGain);
-      
+
       // Create SFX bus
       this.sfxGain = this.context.createGain();
-      this.sfxGain.gain.setValueAtTime(sfxVol, this.context.currentTime);
       this.sfxGain.connect(this.masterGain);
-      
+
+      this.applyGainSettings();
       this.initialized = true;
-      console.log('MusicComposer initialized with volumes:', { masterVol, musicVol, sfxVol });
     } catch (e) {
       console.error('Failed to initialize AudioContext:', e);
     }
@@ -150,17 +225,19 @@ export class MusicComposer {
    * @param {object} options - Playback options
    */
   playMelody(notation, options = {}) {
+    if (this.musicMuted) return;
+
     if (!this.context) {
       this.init();
     }
-    
-    if (!this.context) {
+
+    if (!this.context || !this.musicGain) {
       console.warn('AudioContext not available');
       return;
     }
 
     const waveType = options.waveType || 'square';
-    const volume = options.volume || this.volume;
+    const volume = options.volume !== undefined ? options.volume : this.baseNoteVolume;
     const notes = this.parseNotation(notation);
 
     notes.forEach(note => {
@@ -185,6 +262,11 @@ export class MusicComposer {
       oscillator.connect(gainNode);
       gainNode.connect(this.musicGain); // Connect through music bus!
 
+      this.activeMusicNodes.add(oscillator);
+      oscillator.onended = () => {
+        this.activeMusicNodes.delete(oscillator);
+      };
+
       oscillator.start(this.context.currentTime + note.startTime);
       oscillator.stop(this.context.currentTime + note.startTime + note.duration);
     });
@@ -195,21 +277,26 @@ export class MusicComposer {
    * @param {string} trackName - Track identifier
    */
   playTrack(trackName) {
+    this.stopActiveMusicNodes();
+    this.isPlaying = false;
+    this.currentTrack = trackName;
+
+    // Remember desired track while muted so unmuting resumes it immediately
+    if (this.musicMuted) {
+      return;
+    }
+
     if (!this.context) {
       this.init();
     }
-    
+
     if (!this.context) {
       console.warn('Cannot play music: AudioContext not available');
       return;
     }
-    
-    // ALWAYS stop any existing music first
-    if (this.isPlaying) {
-      this.stop();
-      // Wait a bit for cleanup before starting new track
-      setTimeout(() => this.startTrack(trackName), 100);
-      return;
+
+    if (this.context.state === 'suspended' && typeof this.context.resume === 'function') {
+      this.context.resume().catch(() => {});
     }
 
     this.startTrack(trackName);
@@ -221,6 +308,10 @@ export class MusicComposer {
    */
   startTrack(trackName) {
     this.currentTrack = trackName;
+    if (this.musicMuted) {
+      this.isPlaying = false;
+      return;
+    }
     this.isPlaying = true;
 
     const tracks = this.getTrackLibrary();
@@ -240,33 +331,32 @@ export class MusicComposer {
     }
 
     const playPattern = () => {
-      if (!this.isPlaying) {
-        console.log('Loop stopped');
+      if (!this.isPlaying || this.musicMuted) {
         return;
       }
 
-      // Defeat track is too loud due to overlapping sustained notes - reduce volume
+      // Defeat track has overlapping sustained notes - reduce base voice amplitude
       const volumeMultiplier = this.currentTrack === 'defeat' ? 0.5 : 1.0;
 
       // Play melody
       if (track.melody) {
-        this.playMelody(track.melody, { waveType: 'square', volume: this.volume * volumeMultiplier });
+        this.playMelody(track.melody, { waveType: 'square', volume: this.baseNoteVolume * volumeMultiplier });
       }
 
       // Play bass (lower frequency, triangle wave)
       if (track.bass) {
-        this.playMelody(track.bass, { waveType: 'triangle', volume: this.volume * 0.7 * volumeMultiplier });
+        this.playMelody(track.bass, { waveType: 'triangle', volume: this.baseNoteVolume * 0.7 * volumeMultiplier });
       }
 
       // Play harmony (pulse wave)
       if (track.harmony) {
-        this.playMelody(track.harmony, { waveType: 'sawtooth', volume: this.volume * 0.3 * volumeMultiplier });
+        this.playMelody(track.harmony, { waveType: 'sawtooth', volume: this.baseNoteVolume * 0.3 * volumeMultiplier });
       }
 
       // Calculate total duration and schedule next loop
       const notes = this.parseNotation(track.melody);
       const totalDuration = Math.max(...notes.map(n => n.startTime + n.duration));
-      
+
       // Store timeout so we can cancel it
       this.loopTimeout = setTimeout(() => playPattern(), totalDuration * 1000);
     };
@@ -392,84 +482,76 @@ export class MusicComposer {
   }
 
   /**
-   * Stop currently playing music
+   * Stop currently playing music without tearing down the shared AudioContext.
    */
   stop() {
-    console.log('Stopping music:', this.currentTrack);
     this.isPlaying = false;
-    
-    // Clear the loop timeout
-    if (this.loopTimeout) {
-      clearTimeout(this.loopTimeout);
-      this.loopTimeout = null;
-    }
-    
-    // Close and recreate AudioContext for clean slate
-    if (this.context) {
-      try {
-        this.context.close();
-        this.context = null;
-        this.initialized = false;
-      } catch (e) {
-        console.error('Error closing AudioContext:', e);
-      }
-    }
-    
+    this.stopActiveMusicNodes();
     this.currentTrack = null;
   }
-  
+
+  /**
+   * Mute or unmute background music only (leaves SFX unaffected).
+   * @param {boolean} muted
+   */
+  setMusicMuted(muted) {
+    const nextMuted = Boolean(muted);
+    this.musicMuted = nextMuted;
+    this.applyGainSettings();
+
+    if (nextMuted) {
+      this.isPlaying = false;
+      this.stopActiveMusicNodes();
+      return;
+    }
+
+    if (this.currentTrack && !this.isPlaying) {
+      if (!this.context) {
+        this.init();
+      }
+      if (this.context) {
+        if (this.context.state === 'suspended' && typeof this.context.resume === 'function') {
+          this.context.resume().catch(() => {});
+        }
+        this.startTrack(this.currentTrack);
+      }
+    }
+  }
+
   /**
    * Set music volume - REAL-TIME!
    * @param {number} volume - Volume level (0-1)
    */
   setMusicVolume(volume) {
     this.volume = Math.max(0, Math.min(1, volume));
-    
-    // Update music gain node for INSTANT volume change
-    if (this.musicGain && this.context) {
-      try {
-        this.musicGain.gain.setValueAtTime(
-          volume / 0.15, // Normalize (0.15 is base volume)
-          this.context.currentTime
-        );
-      } catch (e) {
-        console.error('Error updating music volume:', e);
-      }
-    }
+    this.applyGainSettings();
   }
-  
+
+  /**
+   * Set master mute state while preserving stored masterVolume.
+   * @param {boolean} muted
+   */
+  setMuted(muted) {
+    this.muted = Boolean(muted);
+    this.applyGainSettings();
+  }
+
   /**
    * Set master volume - affects ALL audio
    * @param {number} volume - Volume level (0-1)
    */
   setMasterVolume(volume) {
-    if (this.masterGain && this.context) {
-      try {
-        this.masterGain.gain.setValueAtTime(
-          volume,
-          this.context.currentTime
-        );
-      } catch (e) {
-        console.error('Error updating master volume:', e);
-      }
-    }
+    this.masterVolume = Math.max(0, Math.min(1, volume));
+    this.applyGainSettings();
   }
-  
+
   /**
    * Set SFX volume - REAL-TIME!
    * @param {number} volume - Volume level (0-1)
    */
   setSFXVolume(volume) {
-    if (this.sfxGain && this.context) {
-      try {
-        this.sfxGain.gain.setValueAtTime(
-          volume,
-          this.context.currentTime
-        );
-      } catch (e) {
-        console.error('Error updating SFX volume:', e);
-      }
-    }
+    this.sfxVolume = Math.max(0, Math.min(1, volume));
+    this.applyGainSettings();
   }
   
   /**

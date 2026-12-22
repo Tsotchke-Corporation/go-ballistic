@@ -4,6 +4,24 @@ Concise reverse-chronological record of durable progress, architectural
 decisions, and pivots for **Go Ballistic**. Detailed per-branch histories live
 under `plan/log/detail/`.
 
+## 2026-12-22 — Spherical planet building alignment & music mute controls (`feature/planet-buildings-and-music-mute`)
+
+- Fixed spherical planet buildings so foundations seat flush into the curved
+  crust (curvature sagitta compensation + structural plinth), align strictly
+  perpendicular to the planet surface and deformed crater normals via a
+  right-handed orthonormal basis, spawn with consistent `floors`/`intactFloors`,
+  re-sync on round resets, and render without mid-wall cornice seams while
+  keeping terrain city/fortress buildings vertical.
+- Fixed `MusicComposer` / `AudioManager` gain & `AudioContext` persistence
+  across track changes and added a persisted music-only mute toggle
+  (`MusicMuteButton`, Settings Audio toggle, and `M` shortcut) keeping SFX
+  audible.
+- Added unit tests (`tests/unit/audio/musicMute.test.jsx`, expanded
+  `ulgPlanetaryPhysics.test.js`), enabled `*.test.jsx` in `vite.config.js`,
+  extended `scripts/verify-multiplayer-e2e.mjs`, rebuilt `/docs`, and passed
+  all five verification gates (68/68 unit tests, 0 lint errors, E2E pass).
+- Detail log: `plan/log/detail/feature--planet-buildings-and-music-mute.md`.
+
 ## 2026-12-22 — Initial Go Ballistic bootstrap on `master`
 
 - Created the standalone **Go Ballistic** repository on trunk `master` with the

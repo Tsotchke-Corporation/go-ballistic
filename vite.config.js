@@ -76,7 +76,7 @@ export default defineConfig({
     globals: true,
     environment: "happy-dom",
     setupFiles: "./tests/setup.js",
-    include: ["tests/**/*.test.{js,mjs}"],
+    include: ["tests/**/*.test.{js,jsx,mjs}"],
     coverage: {
       provider: "v8",
       reporter: ["text", "html"],
