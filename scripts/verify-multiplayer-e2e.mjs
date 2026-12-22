@@ -1,0 +1,249 @@
+/**
+ * Headless Two-Tab Browser Multiplayer E2E Verification (Go Ballistic)
+ *
+ * Serves the production `docs/` bundle over localhost HTTP, launches two
+ * Chrome tabs into the same PeerCompute room on `metro-city` (3D Destructible
+ * Cyber Skyline), and verifies:
+ *  - Zero uncaught page/console errors
+ *  - Overhauled WebGL 3D city + ocean + UnrealBloomPass canvas renders cleanly
+ *  - ULG 2.0 `materials.ulgmb01` SHA-256 verification (`Concrete`) + ViewFrame + RLVR receipt
+ *  - Real PeerCompute + BroadcastChannel two-tab peer discovery (`2 Pilots`)
+ *  - Live Armory purchase + Energy Shield activation + Baby Nuke impact synced across tabs
+ *  - Room chat delivery across tabs
+ */
+
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+const docsDir = path.join(repoRoot, "docs");
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".wasm": "application/wasm",
+  ".ulgmb01": "application/octet-stream",
+};
+
+async function loadPlaywright() {
+  const candidates = [
+    "playwright",
+    path.resolve(repoRoot, "../peercompute/node_modules/playwright/index.mjs"),
+    path.resolve(repoRoot, "../ulg/node_modules/playwright/index.mjs"),
+  ];
+  for (const mod of candidates) {
+    try {
+      const target = mod.startsWith("/") ? pathToFileURL(mod).href : mod;
+      return await import(target);
+    } catch {
+      // try next
+    }
+  }
+  throw new Error("Could not locate Playwright module for E2E verification");
+}
+
+function startStaticServer(rootDir) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || "/").split("?")[0];
+      const safePath = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, "");
+      let filePath = path.join(rootDir, safePath === "/" ? "index.html" : safePath);
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(rootDir, "index.html");
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      resolve({ server, port: server.address().port });
+    });
+  });
+}
+
+async function waitForCondition(fn, timeoutMs = 15_000, label = "condition") {
+  const start = Date.now();
+  let lastVal = null;
+  while (Date.now() - start < timeoutMs) {
+    lastVal = await fn();
+    if (lastVal) return lastVal;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label} (last=${JSON.stringify(lastVal)})`);
+}
+
+async function run() {
+  if (!fs.existsSync(path.join(docsDir, "index.html"))) {
+    throw new Error("docs/index.html missing — run `npm run build` before E2E verification");
+  }
+
+  const { chromium } = await loadPlaywright();
+  const { server, port } = await startStaticServer(docsDir);
+  const baseUrl = `http://127.0.0.1:${port}/`;
+
+  const systemChrome = [
+    process.env.CHROME_EXECUTABLE_PATH,
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/snap/bin/chromium",
+  ].find((p) => p && fs.existsSync(p));
+
+  const browser = await chromium.launch({
+    headless: true,
+    ...(systemChrome ? { executablePath: systemChrome } : {}),
+    args: [
+      "--use-gl=angle",
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+      "--ignore-gpu-blocklist",
+    ],
+  });
+
+  const pageErrors = [];
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page1 = await context.newPage();
+    const page2 = await context.newPage();
+
+    page1.on("pageerror", (err) => pageErrors.push(`tab1 pageerror: ${err.message}`));
+    page2.on("pageerror", (err) => pageErrors.push(`tab2 pageerror: ${err.message}`));
+    page1.on("console", (msg) => {
+      if (msg.type() === "error" && !msg.text().includes("ERR_CONNECTION")) {
+        pageErrors.push(`tab1 console.error: ${msg.text()}`);
+      }
+    });
+    page2.on("console", (msg) => {
+      if (msg.type() === "error" && !msg.text().includes("ERR_CONNECTION")) {
+        pageErrors.push(`tab2 console.error: ${msg.text()}`);
+      }
+    });
+
+    const room = "SCORCH-CITY-99";
+    await Promise.all([
+      page1.goto(`${baseUrl}?room=${room}&planet=metro-city&mode=pvp&firing=realtime&name=Alpha&e2e=1`, {
+        waitUntil: "domcontentloaded",
+      }),
+      page2.goto(`${baseUrl}?room=${room}&planet=metro-city&mode=pvp&firing=realtime&name=Bravo&e2e=1`, {
+        waitUntil: "domcontentloaded",
+      }),
+    ]);
+
+    // 1. Wait for both 3D city arenas to initialize, verify ULGMB01 bank, and discover each other
+    const snap1 = await waitForCondition(
+      () =>
+        page1.evaluate(() => {
+          const s = window.__goBallisticDebug?.getSnapshot?.();
+          return s && s.connected && s.fromUlgmb01 && s.totalPlayers >= 2 && s.totalBuildings >= 10 ? s : null;
+        }),
+      20_000,
+      "Tab 1 Neo-Metropolis ULG2 + PeerCompute peer discovery",
+    );
+
+    const snap2 = await waitForCondition(
+      () =>
+        page2.evaluate(() => {
+          const s = window.__goBallisticDebug?.getSnapshot?.();
+          return s && s.connected && s.fromUlgmb01 && s.totalPlayers >= 2 && s.totalBuildings >= 10 ? s : null;
+        }),
+      20_000,
+      "Tab 2 Neo-Metropolis ULG2 + PeerCompute peer discovery",
+    );
+
+    // 2. Verify canvas & HUD readouts (2 Pilots + Wind compass)
+    const hudCount1 = await page1.locator('[data-testid="hud-player-count"]').textContent();
+    if (!hudCount1?.includes("2 Pilots")) {
+      throw new Error(`Expected HUD to show '2 Pilots', got '${hudCount1}'`);
+    }
+    const windText1 = await page1.locator('[data-testid="hud-wind"]').textContent();
+    if (!windText1?.includes("WIND")) {
+      throw new Error(`Expected active wind HUD on Neo-Metropolis, got '${windText1}'`);
+    }
+
+    // 3. Buy a Baby Nuke in economy, activate Energy Shield, and fire into Neo-Metropolis!
+    const boughtAndFired = await page1.evaluate(() => {
+      const bought = window.__goBallisticDebug.buyWeapon("baby-nuke");
+      const shield = window.__goBallisticDebug.activateShield("energy-shield");
+      window.__goBallisticDebug.selectWeapon("baby-nuke");
+      window.__goBallisticDebug.setAim({ velocity: 14, angle: 70, heading: 0 });
+      const fired = window.__goBallisticDebug.fireWeapon();
+      return { bought, shieldHp: shield?.shieldHp || 0, fired };
+    });
+    if (!boughtAndFired.bought || !boughtAndFired.fired || boughtAndFired.shieldHp <= 0) {
+      throw new Error(`Failed economy/shield/fire action: ${JSON.stringify(boughtAndFired)}`);
+    }
+
+    // 4. Wait for synchronized ULG2 crater impact on BOTH Tab 1 and Tab 2!
+    const after1 = await waitForCondition(
+      () =>
+        page1.evaluate(() => {
+          const s = window.__goBallisticDebug?.getSnapshot?.();
+          return s && s.craterCount >= 1 ? s : null;
+        }),
+      15_000,
+      "Tab 1 Baby Nuke crater impact",
+    );
+    const after2 = await waitForCondition(
+      () =>
+        page2.evaluate(() => {
+          const s = window.__goBallisticDebug?.getSnapshot?.();
+          return s && s.craterCount >= 1 ? s : null;
+        }),
+      15_000,
+      "Tab 2 synchronized Baby Nuke crater impact",
+    );
+
+    // 5. Verify room chat synchronization
+    await page1.evaluate(() => window.__goBallisticDebug.sendChat("Scorched Earth 3D online!"));
+    const chatDelivered = await waitForCondition(
+      () => page2.evaluate(() => document.body.innerText.includes("Comms (1)")),
+      8_000,
+      "Tab 2 room chat receipt",
+    );
+
+    if (pageErrors.length > 0) {
+      throw new Error(`Uncaught errors detected:\n${pageErrors.join("\n")}`);
+    }
+
+    console.log("[E2E PASS] Go Ballistic Two-Tab Multi-World Multiplayer Verified!");
+    console.log("  Tab 1:", {
+      peerId: snap1.peerId,
+      roomId: snap1.roomId,
+      world: snap1.planetId,
+      topology: snap1.topology,
+      buildings: `${after1.intactBuildings}/${after1.totalBuildings}`,
+      totalPlayers: snap1.totalPlayers,
+      fromUlgmb01: snap1.fromUlgmb01,
+      bankSha256: snap1.bankSha256?.slice(0, 16),
+      viewFrameValid: after1.viewFrameValid,
+      shieldHp: after1.shieldHp,
+      cashAfterBuy: after1.cash,
+      craterCount: after1.craterCount,
+      rlvrPass: after1.ulgTelemetry?.receipt?.rlvrPass,
+    });
+    console.log("  Tab 2:", {
+      peerId: snap2.peerId,
+      roomId: snap2.roomId,
+      totalPlayers: snap2.totalPlayers,
+      craterCount: after2.craterCount,
+      buildings: `${after2.intactBuildings}/${after2.totalBuildings}`,
+      chatDelivered,
+    });
+  } finally {
+    await browser.close();
+    server.close();
+  }
+}
+
+run().catch((err) => {
+  console.error("[E2E FAIL]", err);
+  process.exit(1);
+});

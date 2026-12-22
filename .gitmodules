@@ -1,0 +1,8 @@
+[submodule "vendor/ulg"]
+	path = vendor/ulg
+	url = https://github.com/Tsotchke-Corporation/ulg.git
+	branch = ulg2
+[submodule "vendor/peercompute"]
+	path = vendor/peercompute
+	url = https://github.com/MetaverseJS/peercompute.git
+	branch = main

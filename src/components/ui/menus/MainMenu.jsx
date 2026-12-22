@@ -1,0 +1,75 @@
+import { useEffect } from "react";
+import { useGameStore } from "../../../state/stores/gameStore";
+import { useAudio } from "../../../hooks/useAudio";
+import { FIRING_MODES } from "../../../engine/scorchedArsenal.js";
+import Button from "../common/Button";
+import "./MainMenu.css";
+
+/**
+ * Main Menu Component
+ * Go Ballistic — Scorched Earth × Worms 3D × ULG 2.0 × PeerCompute Multiplayer
+ */
+export default function MainMenu() {
+  const setGameStatus = useGameStore((state) => state.setGameStatus);
+  const setCurrentMode = useGameStore((state) => state.setCurrentMode);
+  const setFiringMode = useGameStore((state) => state.setFiringMode);
+  const resetTournament = useGameStore((state) => state.resetTournament);
+  const audio = useAudio();
+
+  useEffect(() => {
+    audio.stopMusic();
+    audio.playMusic("menu");
+  }, [audio]);
+
+  const handleMultiplayerWar = () => {
+    resetTournament();
+    setCurrentMode("pvp");
+    setFiringMode(FIRING_MODES.TURN_BASED);
+    setGameStatus("lobby");
+  };
+
+  const handleCoopLobby = () => {
+    resetTournament();
+    setCurrentMode("coop");
+    setFiringMode(FIRING_MODES.REALTIME);
+    setGameStatus("lobby");
+  };
+
+  const handleSoloClassic = () => {
+    resetTournament();
+    setCurrentMode("solo");
+    setFiringMode(FIRING_MODES.REALTIME);
+    setGameStatus("playing");
+  };
+
+  return (
+    <div className="main-menu">
+      <div className="menu-content">
+        <h1 className="menu-title">GO BALLISTIC</h1>
+        <p className="menu-subtitle">Scorched Earth × Worms 3D · ULG 2.0 × PeerCompute</p>
+
+        <div className="menu-buttons">
+          <Button onClick={handleMultiplayerWar} size="large" fullWidth>
+            Multiplayer War (Cities &amp; Planets)
+          </Button>
+          <Button onClick={handleCoopLobby} variant="secondary" size="large" fullWidth>
+            Co-op Target Hunt
+          </Button>
+          <Button onClick={handleSoloClassic} variant="tertiary" size="medium" fullWidth>
+            Solo Classic
+          </Button>
+          <Button onClick={() => setGameStatus("settings")} variant="tertiary" size="medium" fullWidth>
+            Settings
+          </Button>
+          <Button onClick={() => setGameStatus("credits")} variant="tertiary" size="medium" fullWidth>
+            Credits
+          </Button>
+        </div>
+
+        <div className="menu-version">
+          v0.1.0 · 16 Scorched Weapons · 8 Destructible Worlds · PeerCompute P2P
+        </div>
+      </div>
+    </div>
+  );
+}

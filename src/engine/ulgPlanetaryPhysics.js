@@ -1,0 +1,2161 @@
+/**
+ * ULG 2.0 Dual-Topology Multi-World Artillery Physics Engine
+ *
+ * Supports BOTH:
+ *  - `topology: "sphere"` — 360° Orbital Spherical Planets (R = 20 m)
+ *  - `topology: "terrain"` — Worms-3D Style Destructible Cities, Alpine Islands & Orbital Foundries (92m x 92m)
+ *
+ * Built directly on pinned `ulg2` branch modules:
+ *  - `@ulg-core/pkg/operators.js` (`createContinuumOperator`, `eshkolIsoPressure`,
+ *    `stefanTemperature`, `stefanMeltFraction`, `ULG_ABI_VERSION`, `ULG_ABI_FINGERPRINT`)
+ *  - `@ulg-core/runtime/dbspLawDag.js` (incremental Z-set active sector tracking)
+ *  - `@ulg-core/operators/mpmFullSf64Gpu.js` (`splitF64ToDs` double-single coordinates)
+ *  - `@ulg-src/runtime/astrophysics/surfaceCraterTileStore.js` (`normalizeCraterStamp`, `buildCraterTileKey`)
+ *  - `@ulg-view/renderContract.js` (`createViewFrameDescriptor`, `validateViewFrameDescriptor`, `ULG_PHASE_CODES`)
+ *
+ * Implements full classic Scorched Earth v1.50 weapon & accessory mechanics:
+ *  - 16 weapons (Baby Missile, Missile, Baby Nuke, Nuke, MIRV, Death's Head,
+ *    Funky Bomb, Leapfrog, Roller, Heavy Roller, Napalm, Hot Napalm, Laser,
+ *    Digger, Dirt Ball, Riot Blast)
+ *  - 3D dynamic Wind, Destructible multi-story 3D buildings, Mag Deflector shell
+ *    repulsion, Heat Guidance homing, Shield absorption, Falling Tanks & Parachutes!
+ */
+
+import {
+  DEFAULT_IRON_ROW,
+  ULG_ABI_FINGERPRINT,
+  ULG_ABI_VERSION,
+  createContinuumOperator,
+  eshkolIsoPressure,
+  stefanMeltFraction,
+  stefanTemperature,
+} from "@ulg-core/pkg/operators.js";
+import {
+  zsetAdd,
+  zsetDiff,
+  zsetEmpty,
+  zsetEntries,
+  zsetFromWeighted,
+  zsetSize,
+} from "@ulg-core/runtime/dbspLawDag.js";
+import { splitF64ToDs } from "@ulg-core/operators/mpmFullSf64Gpu.js";
+import {
+  buildCraterTileKey,
+  normalizeCraterStamp,
+} from "@ulg-src/runtime/astrophysics/surfaceCraterTileStore.js";
+import {
+  ULG_PHASE_CODES,
+  createStandardOpticalDescriptors,
+  createViewFrameDescriptor,
+  validateViewFrameDescriptor,
+} from "@ulg-view/renderContract.js";
+import {
+  PLANET_PRESETS,
+  getPlanetPreset,
+  getWeaponSpec,
+} from "./ulgMaterialCatalog.js";
+
+export const PLANET_RADIUS_M = 20.0;
+export const TERRAIN_HALF_SPAN_M = 46.0;
+export const TANK_RADIUS_M = 1.15;
+export const TARGET_RADIUS_M = 1.25;
+export const FUEL_POD_RADIUS_M = 0.85;
+export const BASE_SURFACE_GRAVITY = 12.0;
+export const MAX_ACTIVE_CRATERS = 220;
+export const MAX_EJECTA_PARTICLES = 420;
+export const MAX_PROJECTILES = 96;
+export const MAX_NAPALM_POOLS = 80;
+
+export const ULG_OBLITERATE_SCHEMA = "ulg2.go-ballistic.multiworld-physics.v1";
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function len3(x, y, z) {
+  return Math.hypot(x, y, z);
+}
+
+function normalize3(v) {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+
+function dot3(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function cross3(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+/** Deterministic Mulberry32 PRNG */
+export function createSeededRng(seed = 20261222) {
+  let a = (Number(seed) >>> 0) || 1;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Smooth deterministic 2D value noise for Worms-3D terrain heightfields */
+function hash2i(ix, iz, seed) {
+  let n = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(seed, 1442695041)) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function smoothNoise2D(x, z, seed) {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const u = fx * fx * (3 - 2 * fx);
+  const v = fz * fz * (3 - 2 * fz);
+  const a = hash2i(ix, iz, seed);
+  const b = hash2i(ix + 1, iz, seed);
+  const c = hash2i(ix, iz + 1, seed);
+  const d = hash2i(ix + 1, iz + 1, seed);
+  return a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v;
+}
+
+function fbm2D(x, z, seed, octaves = 4) {
+  let total = 0;
+  let amp = 0.5;
+  let freq = 1.0;
+  let norm = 0;
+  for (let i = 0; i < octaves; i += 1) {
+    total += smoothNoise2D(x * freq, z * freq, seed + i * 97) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.04;
+  }
+  return total / Math.max(1e-6, norm);
+}
+
+/** Map a 3D point or unit direction to one of 8 canonical sector IDs (`sector:0..7`) */
+export function directionToSectorId(vec) {
+  const bx = (vec[0] || 0) >= 0 ? 1 : 0;
+  const by = (vec[1] || 0) >= 0 ? 2 : 0;
+  const bz = (vec[2] || 0) >= 0 ? 4 : 0;
+  return `sector:${bx | by | bz}`;
+}
+
+/** Well-spaced Fibonacci sphere spawn unit vectors for up to 16 peers */
+export function getFibonacciSpawnDirection(slotIndex = 0, totalSlots = 8) {
+  const n = Math.max(2, Math.trunc(totalSlots));
+  const i = ((Math.trunc(slotIndex) % n) + n) % n;
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const y = 1 - ((i + 0.5) / n) * 2;
+  const r = Math.sqrt(Math.max(0, 1 - y * y));
+  const theta = goldenAngle * i;
+  return normalize3([Math.cos(theta) * r, y, Math.sin(theta) * r]);
+}
+
+/** Well-spaced ring + hilltop spawn coordinates for terrain/city worlds */
+export function getTerrainSpawnXZ(slotIndex = 0, totalSlots = 8, seed = 20261222) {
+  const n = Math.max(2, Math.trunc(totalSlots));
+  const i = ((Math.trunc(slotIndex) % n) + n) % n;
+  const phase = ((seed >>> 0) % 360) * (Math.PI / 180);
+  const angle = phase + (i / n) * Math.PI * 2;
+  const radius = 16 + (i % 2) * 11;
+  return [Math.cos(angle) * radius, Math.sin(angle) * radius];
+}
+
+/**
+ * Compute launch unit direction vector for BOTH `sphere` and `terrain` worlds.
+ */
+export function computeLaunchDirection(
+  position,
+  angleDeg,
+  headingDeg,
+  basis = null,
+  topology = "sphere",
+) {
+  const angleRad = (clamp(angleDeg, 0, 90) * Math.PI) / 180;
+  const headingRad = (((headingDeg % 360) + 360) % 360) * (Math.PI / 180);
+
+  const normal = topology === "terrain" ? [0, 1, 0] : normalize3(position);
+  let north;
+  let east;
+  if (basis && Array.isArray(basis.up) && Array.isArray(basis.right)) {
+    north = normalize3(basis.up);
+    east = normalize3(basis.right);
+  } else if (topology === "terrain") {
+    north = [0, 0, -1];
+    east = [1, 0, 0];
+  } else {
+    const ref = Math.abs(normal[1]) > 0.92 ? [1, 0, 0] : [0, 1, 0];
+    const proj = [
+      ref[0] - normal[0] * dot3(ref, normal),
+      ref[1] - normal[1] * dot3(ref, normal),
+      ref[2] - normal[2] * dot3(ref, normal),
+    ];
+    north = normalize3(proj);
+    east = normalize3(cross3(north, normal));
+  }
+
+  const sinA = Math.sin(angleRad);
+  const cosA = Math.cos(angleRad);
+  const cosH = Math.cos(headingRad);
+  const sinH = Math.sin(headingRad);
+
+  return normalize3([
+    normal[0] * sinA + north[0] * (cosA * cosH) + east[0] * (cosA * sinH),
+    normal[1] * sinA + north[1] * (cosA * cosH) + east[1] * (cosA * sinH),
+    normal[2] * sinA + north[2] * (cosA * cosH) + east[2] * (cosA * sinH),
+  ]);
+}
+
+/**
+ * Muzzle speed calibrated to both sphere orbital velocity and 92m terrain span.
+ */
+export function computeMuzzleSpeedMS(
+  velocityPct = 50,
+  surfaceGravity = BASE_SURFACE_GRAVITY,
+  topology = "sphere",
+) {
+  const g = Math.max(1.0, Number(surfaceGravity) || BASE_SURFACE_GRAVITY);
+  const frac = clamp(Number(velocityPct) || 50, 5, 100) / 100;
+  if (topology === "terrain") {
+    // At g=12, v=34 m/s reaches ~96 m range (across the full 92m city/island)
+    const vSpan = Math.sqrt(g * 92);
+    return vSpan * (0.22 + frac * 0.92);
+  }
+  const vCirc = Math.sqrt(g * PLANET_RADIUS_M);
+  return vCirc * (0.28 + frac * 0.96);
+}
+
+/**
+ * Compute physical crater dimensions and thermal state from ULG 2.0 material
+ * properties (`rho0`, `kVol`, `yieldSigma`, `cp`, `tMelt`, `dhFus`).
+ * Preserves signed `depthM < 0` for Dirt Ball terrain-adding mounds!
+ */
+export function computeUlgCraterMechanics(weaponSpec, materialRow, ambientTempK = 295) {
+  const mat = materialRow || DEFAULT_IRON_ROW;
+  const weapon = weaponSpec || getWeaponSpec("missile");
+  const isDirtAdd = weapon.behavior === "dirt-add" || Number(weapon.craterDepthBaseM) < 0;
+
+  const kEff = Math.max(1e9, Number(mat.kVol) || DEFAULT_IRON_ROW.kVol);
+  const yieldEff = Math.max(1e7, Number(mat.yieldSigma) || DEFAULT_IRON_ROW.yieldSigma);
+  const rhoEff = Math.max(500, Number(mat.rho0) || DEFAULT_IRON_ROW.rho0);
+
+  const shockStrain = clamp(
+    0.025 * Math.pow(Math.max(1, weapon.yieldEnergyMJ) / 18, 0.45) * Math.pow(1.7e11 / kEff, 0.22),
+    0.008,
+    0.16,
+  );
+  const J = 1.0 - shockStrain;
+  const shockPressurePa = Math.abs(eshkolIsoPressure(J, kEff));
+
+  const strengthScale = isDirtAdd ? 1.0 : clamp(Math.pow(2.4e8 / yieldEff, 0.19), 0.72, 1.55);
+  const densityScale = isDirtAdd ? 1.0 : clamp(Math.pow(5000 / rhoEff, 0.12), 0.85, 1.25);
+
+  const radiusM = clamp(weapon.craterRadiusM * strengthScale * densityScale, 2.0, 14.5);
+  const absDepth = clamp(Math.abs(weapon.craterDepthBaseM) * strengthScale * densityScale, 0.65, 6.4);
+  const depthM = isDirtAdd ? -absDepth : absDepth;
+  const rimM = isDirtAdd ? 0 : clamp(absDepth * 0.34, 0.2, 1.6);
+
+  const cp = Math.max(100, Number(mat.cp) || DEFAULT_IRON_ROW.cp);
+  const ambientEnthalpy = cp * ambientTempK;
+  const depositedEnthalpy = ambientEnthalpy + (isDirtAdd ? 0 : weapon.enthalpyBoostJKg);
+  const peakTempK = isDirtAdd ? ambientTempK : stefanTemperature(depositedEnthalpy, mat);
+  const meltFrac = isDirtAdd ? 0 : stefanMeltFraction(depositedEnthalpy, mat);
+  const charFrac = isDirtAdd
+    ? 0
+    : clamp(0.42 + 0.55 * meltFrac + 0.1 * (weapon.yieldEnergyMJ / 45), 0, 1);
+
+  return {
+    isDirtAdd,
+    shockPressureGPa: shockPressurePa * 1e-9,
+    radiusM,
+    depthM,
+    rimM,
+    peakTempK,
+    meltFrac,
+    charFrac,
+  };
+}
+
+/**
+ * Compute base procedural elevation for Worms-3D terrain/city worlds at `(x, z)`.
+ */
+export function sampleBaseTerrainHeight(x, z, biome = "city", seed = 20261222) {
+  const r = Math.hypot(x, z);
+  const edgeFade = clamp(1.0 - Math.pow(r / (TERRAIN_HALF_SPAN_M * 0.94), 3.6), 0, 1);
+  const seaFloor = -6.5;
+
+  if (biome === "city") {
+    // Urban harbor island with elevated terraces, central civic hill & clean seawall drop-off
+    const plateau = edgeFade > 0.12 ? 2.4 + Math.min(1, (edgeFade - 0.12) * 3.0) * 1.4 : 0;
+    const hill = fbm2D(x * 0.032 + 10, z * 0.032 - 5, seed, 3) * 5.2 * edgeFade;
+    const roadX = Math.abs(((x % 14) + 21) % 14 - 7) < 1.8;
+    const roadZ = Math.abs(((z % 14) + 21) % 14 - 7) < 1.8;
+    const roadFlatten = roadX || roadZ ? 0.52 : 1.0;
+    return seaFloor + (plateau + hill * roadFlatten + 4.5) * clamp(edgeFade * 1.4, 0, 1);
+  }
+
+  if (biome === "foundry") {
+    // Stepped metallic industrial terraces over molten slag sea
+    const n = fbm2D(x * 0.045 + 3, z * 0.045 + 7, seed, 3);
+    const stepped = Math.round(n * 5) / 5;
+    const centerDeck = r < 14 ? 4.2 : 0;
+    return seaFloor + (4.8 + stepped * 9.5 + centerDeck * 0.4) * clamp(edgeFade * 1.35, 0, 1);
+  }
+
+  // Alpine Citadel (Worms-3D dramatic peaks, valleys, cliffs & fjord island)
+  const ridges = 1.0 - Math.abs(fbm2D(x * 0.04 + 4, z * 0.04 - 8, seed, 4) * 2 - 1);
+  const peaks = Math.pow(ridges, 1.5) * 18.5;
+  const rolling = fbm2D(x * 0.022 - 12, z * 0.022 + 15, seed + 55, 3) * 7.0;
+  return seaFloor + (3.8 + peaks + rolling) * clamp(edgeFade * 1.32, 0, 1);
+}
+
+/**
+ * Apply blast damage through an active Scorched Earth Shield before hull HP.
+ */
+export function applyDamageWithShield(target, rawDamage) {
+  const dmg = Math.max(0, Math.round(Number(rawDamage) || 0));
+  const curShield = Math.max(0, Number(target?.shieldHp) || 0);
+  if (curShield > 0 && dmg > 0) {
+    const absorbed = Math.min(curShield, dmg);
+    const remainingShield = curShield - absorbed;
+    const hullDamage = dmg - absorbed;
+    return {
+      absorbed,
+      hullDamage,
+      remainingShield,
+      shieldBroken: remainingShield <= 0,
+    };
+  }
+  return {
+    absorbed: 0,
+    hullDamage: dmg,
+    remainingShield: 0,
+    shieldBroken: false,
+  };
+}
+
+/**
+ * Create a ULG 2.0 Dual-Topology Multi-World Artillery Simulation Engine.
+ */
+export function createUlgPlanetaryEngine({
+  planetId = "metro-city",
+  materialProfile = null,
+  seed = 20261222,
+  mode = "pvp",
+  targetCount = 6,
+  roomId = "local",
+  onImpact = null,
+  onTargetDestroyed = null,
+  onFuelPodCollected = null,
+  onBuildingDamaged = null,
+  onNapalmTick = null,
+} = {}) {
+  let activePlanetId = PLANET_PRESETS[planetId] ? planetId : "obsidian-iron";
+  let preset = getPlanetPreset(activePlanetId);
+  let topology = preset.topology || "sphere";
+  let material = materialProfile?.material || { ...DEFAULT_IRON_ROW };
+  let opticalDescriptors = createStandardOpticalDescriptors();
+  let matchSeed = (Number(seed) >>> 0) || 20261222;
+  let gameMode = mode;
+  let currentRoomId = String(roomId || "local");
+
+  // Dynamic 3D Wind Vector (m/s)
+  let windVec = [0, 0, 0];
+
+  // ULG 2.0 Canonical Conservative Continuum Operator
+  let continuumOp = createContinuumOperator({
+    scenario: `go-ballistic:${activePlanetId}`,
+    engine: "eshkol-sse1",
+    particles: 32,
+    material,
+    conservationTol: 1e-3,
+  });
+
+  // ULG 2.0 DBSP Incremental Z-Set tracking hot/cratered sectors
+  let activeSectorZSet = zsetEmpty();
+  let lastSectorDelta = zsetEmpty();
+  let dbspEpoch = 0;
+
+  let simTimeS = 0;
+  let tickCount = 0;
+  let projectileSeq = 1;
+  let craterSeq = 1;
+  let lastReceipt = continuumOp.getReceipt();
+
+  const craters = [];
+  const craterIds = new Set();
+  const projectiles = [];
+  const ejecta = [];
+  const napalmPools = [];
+  const laserBeams = [];
+  const buildings = [];
+  const targets = [];
+  const fuelPods = [];
+  let terrainVersion = 0;
+  let buildingVersion = 0;
+
+  function getSurfaceGravity() {
+    return BASE_SURFACE_GRAVITY * (preset.gravityMultiplier || 1.0);
+  }
+
+  function getGravitationalParameterGM() {
+    return getSurfaceGravity() * PLANET_RADIUS_M * PLANET_RADIUS_M;
+  }
+
+  function rollWind(windSeed = null) {
+    const maxW = Number(preset.maxWindMS) || 0;
+    if (maxW <= 0) {
+      windVec = [0, 0, 0];
+      return [...windVec];
+    }
+    const rng = createSeededRng((windSeed ?? (matchSeed ^ (tickCount * 31 + 17))) >>> 0);
+    const angle = rng() * Math.PI * 2;
+    const mag = (0.18 + rng() * 0.82) * maxW;
+    windVec = [Math.cos(angle) * mag, 0, Math.sin(angle) * mag];
+    return [...windVec];
+  }
+
+  function setWind(nextVec) {
+    if (Array.isArray(nextVec) && nextVec.length === 3) {
+      windVec = [
+        Number(nextVec[0]) || 0,
+        Number(nextVec[1]) || 0,
+        Number(nextVec[2]) || 0,
+      ];
+    }
+  }
+
+  /**
+   * Sample deformed spherical planet surface at unit direction `dir`.
+   */
+  function sampleSurfaceAtDirection(dir) {
+    const n = normalize3(dir);
+    let heightDelta = 0;
+    let tempK = preset.ambientTempK;
+    let meltFrac = 0;
+    let charFrac = 0;
+
+    for (let i = 0; i < craters.length; i += 1) {
+      const c = craters[i];
+      if (!c.dir) continue;
+      const cosAng = clamp(dot3(n, c.dir), -1, 1);
+      const arcDist = Math.acos(cosAng) * PLANET_RADIUS_M;
+      if (arcDist >= c.radiusM) continue;
+
+      if (c.isDirtAdd || c.depthM < 0) {
+        const u = 1 - arcDist / c.radiusM;
+        heightDelta += Math.abs(c.depthM) * u * u;
+      } else {
+        const rimStart = c.radiusM * 0.62;
+        if (arcDist < rimStart) {
+          const u = 1 - arcDist / rimStart;
+          heightDelta -= c.depthM * u * u;
+          const heatWeight = u * u * c.thermalDecay;
+          tempK = Math.max(tempK, preset.ambientTempK + (c.tempK - preset.ambientTempK) * heatWeight);
+          meltFrac = Math.max(meltFrac, c.melt * heatWeight);
+          charFrac = Math.max(charFrac, c.char * (0.45 + 0.55 * u));
+        } else {
+          const u = (arcDist - rimStart) / (c.radiusM - rimStart);
+          heightDelta += c.rimM * Math.sin(u * Math.PI);
+          charFrac = Math.max(charFrac, c.char * 0.5 * (1 - u));
+        }
+      }
+    }
+
+    const radius = clamp(
+      PLANET_RADIUS_M + heightDelta,
+      PLANET_RADIUS_M * 0.56,
+      PLANET_RADIUS_M + 7.5,
+    );
+    return {
+      radius,
+      heightDelta,
+      tempK,
+      meltFrac: clamp(meltFrac, 0, 1),
+      charFrac: clamp(charFrac, 0, 1),
+      sectorId: directionToSectorId(n),
+    };
+  }
+
+  /**
+   * Sample deformed Worms-3D terrain elevation + thermal/melt field at `(x, z)`.
+   */
+  function sampleTerrainAtXZ(x, z, { includeBuildings = true } = {}) {
+    const baseY = sampleBaseTerrainHeight(x, z, preset.biome, matchSeed);
+    let heightDelta = 0;
+    let tempK = preset.ambientTempK;
+    let meltFrac = 0;
+    let charFrac = 0;
+
+    for (let i = 0; i < craters.length; i += 1) {
+      const c = craters[i];
+      if (!c.worldPos) continue;
+      const dist = Math.hypot(x - c.worldPos[0], z - c.worldPos[2]);
+      if (dist >= c.radiusM) continue;
+
+      if (c.isDirtAdd || c.depthM < 0) {
+        const u = 1 - dist / c.radiusM;
+        heightDelta += Math.abs(c.depthM) * u * u;
+      } else {
+        const rimStart = c.radiusM * 0.64;
+        if (dist < rimStart) {
+          const u = 1 - dist / rimStart;
+          heightDelta -= c.depthM * u * u;
+          const heatWeight = u * u * c.thermalDecay;
+          tempK = Math.max(tempK, preset.ambientTempK + (c.tempK - preset.ambientTempK) * heatWeight);
+          meltFrac = Math.max(meltFrac, c.melt * heatWeight);
+          charFrac = Math.max(charFrac, c.char * (0.45 + 0.55 * u));
+        } else {
+          const u = (dist - rimStart) / (c.radiusM - rimStart);
+          heightDelta += c.rimM * Math.sin(u * Math.PI);
+          charFrac = Math.max(charFrac, c.char * 0.45 * (1 - u));
+        }
+      }
+    }
+
+    const groundY = clamp(baseY + heightDelta, -12, 36);
+    let surfaceY = groundY;
+    let buildingId = null;
+
+    if (includeBuildings) {
+      for (let i = 0; i < buildings.length; i += 1) {
+        const b = buildings[i];
+        if (b.intactFloors <= 0) continue;
+        if (
+          Math.abs(x - b.x) <= b.width * 0.5 &&
+          Math.abs(z - b.z) <= b.depth * 0.5
+        ) {
+          const roofY = b.baseY + b.intactFloors * b.floorHeight;
+          if (roofY > surfaceY) {
+            surfaceY = roofY;
+            buildingId = b.id;
+          }
+        }
+      }
+    }
+
+    return {
+      groundY,
+      surfaceY,
+      heightDelta,
+      tempK,
+      meltFrac: clamp(meltFrac, 0, 1),
+      charFrac: clamp(charFrac, 0, 1),
+      buildingId,
+      sectorId: directionToSectorId([x, groundY, z]),
+    };
+  }
+
+  /**
+   * Project any world position onto the active world surface (sphere OR terrain+buildings).
+   */
+  function projectToSurface(pos, clearance = TANK_RADIUS_M) {
+    if (topology === "terrain") {
+      const cx = clamp(pos[0] || 0, -TERRAIN_HALF_SPAN_M * 0.88, TERRAIN_HALF_SPAN_M * 0.88);
+      const cz = clamp(pos[2] || 0, -TERRAIN_HALF_SPAN_M * 0.88, TERRAIN_HALF_SPAN_M * 0.88);
+      const sample = sampleTerrainAtXZ(cx, cz, { includeBuildings: true });
+      const y = sample.surfaceY + clearance;
+      return {
+        position: [cx, y, cz],
+        normal: [0, 1, 0],
+        surface: sample,
+      };
+    }
+
+    const dir = normalize3(pos);
+    const sample = sampleSurfaceAtDirection(dir);
+    const r = sample.radius + clearance;
+    return {
+      position: [dir[0] * r, dir[1] * r, dir[2] * r],
+      normal: dir,
+      surface: sample,
+    };
+  }
+
+  /**
+   * Generate deterministic destructible 3D city skyscrapers, alpine watchtowers,
+   * industrial foundry silos, or planetary outpost domes!
+   */
+  function generateBuildings(seedOverride = null) {
+    buildings.length = 0;
+    const rng = createSeededRng((seedOverride ?? matchSeed) ^ 0x43495459);
+    const count = Number(preset.buildingCount) || 0;
+    if (count <= 0) return buildings;
+
+    if (topology === "terrain") {
+      const accentPalette =
+        preset.biome === "city"
+          ? [0x00e5ff, 0xff4081, 0xffea00, 0x76ff03, 0xb388ff]
+          : preset.biome === "foundry"
+            ? [0xff9100, 0xff5252, 0xffd740]
+            : [0x90caf9, 0xffe082];
+
+      let attempts = 0;
+      while (buildings.length < count && attempts < count * 12) {
+        attempts += 1;
+        let x;
+        let z;
+        if (preset.biome === "city") {
+          // Align to dramatic city blocks with avenues between them
+          const gx = Math.floor(rng() * 6) - 3;
+          const gz = Math.floor(rng() * 6) - 3;
+          x = gx * 12.5 + (rng() - 0.5) * 3.0;
+          z = gz * 12.5 + (rng() - 0.5) * 3.0;
+        } else {
+          const ang = rng() * Math.PI * 2;
+          const rad = 5 + rng() * (TERRAIN_HALF_SPAN_M * 0.62);
+          x = Math.cos(ang) * rad;
+          z = Math.sin(ang) * rad;
+        }
+        if (Math.hypot(x, z) > TERRAIN_HALF_SPAN_M * 0.72) continue;
+
+        const baseY = sampleBaseTerrainHeight(x, z, preset.biome, matchSeed);
+        if (baseY < (preset.seaLevelY ?? -4.2) + 1.5) continue;
+
+        const width = preset.biome === "city" ? 4.4 + rng() * 3.6 : 3.6 + rng() * 2.8;
+        const depth = preset.biome === "city" ? 4.4 + rng() * 3.6 : 3.6 + rng() * 2.8;
+        const overlap = buildings.some(
+          (b) => Math.hypot(b.x - x, b.z - z) < (b.width + width) * 0.62 + 1.6,
+        );
+        if (overlap) continue;
+
+        const floors =
+          preset.biome === "city"
+            ? 3 + Math.floor(rng() * 6) // 3..8 story skyscrapers!
+            : preset.biome === "foundry"
+              ? 2 + Math.floor(rng() * 4)
+              : 2 + Math.floor(rng() * 3);
+        const floorHeight = preset.biome === "city" ? 2.4 : 2.2;
+        const idx = buildings.length + 1;
+
+        buildings.push({
+          id: `bldg-${idx}`,
+          topology: "terrain",
+          style: preset.biome,
+          x,
+          z,
+          baseY: baseY - 0.6, // anchored into crust
+          width,
+          depth,
+          floors,
+          intactFloors: floors,
+          floorHeight,
+          colorHex:
+            preset.biome === "city"
+              ? [0x1c2536, 0x243148, 0x2c2542, 0x1e323c][idx % 4]
+              : preset.biome === "foundry"
+                ? [0x3c434a, 0x4b3d38, 0x2e353d][idx % 3]
+                : [0x6d757d, 0x7b7168, 0x5c6670][idx % 3],
+          windowColorHex: accentPalette[idx % accentPalette.length],
+          hasSpire: preset.biome === "city" && floors >= 6,
+          sectorId: directionToSectorId([x, baseY, z]),
+        });
+      }
+    } else {
+      // Spherical outpost towers / orbital domes anchored radially on the sphere
+      for (let i = 0; i < count; i += 1) {
+        const dir = getFibonacciSpawnDirection(i * 2 + 1, count * 2 + 3);
+        const surf = sampleSurfaceAtDirection(dir);
+        buildings.push({
+          id: `outpost-${i + 1}`,
+          topology: "sphere",
+          style: preset.biome,
+          dir,
+          baseRadius: surf.radius - 0.2,
+          width: 2.4 + rng() * 1.4,
+          depth: 2.4 + rng() * 1.4,
+          floors: 2 + Math.floor(rng() * 3),
+          intactFloors: 2 + Math.floor(rng() * 3),
+          floorHeight: 1.55,
+          colorHex: preset.rimColorHex,
+          windowColorHex: preset.accentColorHex,
+          hasSpire: i % 2 === 0,
+          sectorId: directionToSectorId(dir),
+        });
+      }
+    }
+
+    buildingVersion += 1;
+    return buildings;
+  }
+
+  /** Damage & collapse floors of any 3D buildings inside the blast radius */
+  function damageBuildingsAt(impactPos, weaponSpec) {
+    const collapsed = [];
+    const blastR = Math.max(3.5, weaponSpec.blastRadiusM || 5);
+    const floorDmg = Number(weaponSpec.buildingDamage) || 0;
+    if (floorDmg <= 0) return collapsed;
+
+    for (let i = 0; i < buildings.length; i += 1) {
+      const b = buildings[i];
+      if (b.intactFloors <= 0) continue;
+
+      let dist;
+      if (b.topology === "terrain") {
+        const midY = b.baseY + (b.intactFloors * b.floorHeight) * 0.5;
+        const dx = Math.max(0, Math.abs(impactPos[0] - b.x) - b.width * 0.5);
+        const dz = Math.max(0, Math.abs(impactPos[2] - b.z) - b.depth * 0.5);
+        const dy = Math.max(0, Math.abs(impactPos[1] - midY) - b.intactFloors * b.floorHeight * 0.5);
+        dist = Math.hypot(dx, dy, dz);
+      } else {
+        const bPos = [
+          b.dir[0] * (b.baseRadius + 1.5),
+          b.dir[1] * (b.baseRadius + 1.5),
+          b.dir[2] * (b.baseRadius + 1.5),
+        ];
+        dist = len3(impactPos[0] - bPos[0], impactPos[1] - bPos[1], impactPos[2] - bPos[2]);
+      }
+
+      if (dist <= blastR) {
+        const falloff = clamp(1 - dist / blastR, 0.25, 1.0);
+        const lostFloors = Math.max(1, Math.round(floorDmg * falloff));
+        const prev = b.intactFloors;
+        b.intactFloors = Math.max(0, b.intactFloors - lostFloors);
+        if (b.intactFloors < prev) {
+          buildingVersion += 1;
+          collapsed.push({
+            buildingId: b.id,
+            prevFloors: prev,
+            intactFloors: b.intactFloors,
+            destroyed: b.intactFloors === 0,
+          });
+          if (typeof onBuildingDamaged === "function") {
+            onBuildingDamaged({
+              buildingId: b.id,
+              intactFloors: b.intactFloors,
+              destroyed: b.intactFloors === 0,
+            });
+          }
+        }
+      }
+    }
+    return collapsed;
+  }
+
+  function applyBuildingStateList(list = []) {
+    let changed = false;
+    for (const item of list) {
+      const b = buildings.find((x) => x.id === item.id || x.id === item.buildingId);
+      if (b && Number.isFinite(item.intactFloors) && item.intactFloors !== b.intactFloors) {
+        b.intactFloors = clamp(Math.trunc(item.intactFloors), 0, b.floors);
+        changed = true;
+      }
+    }
+    if (changed) buildingVersion += 1;
+  }
+
+  /** Recompute DBSP Z-set of active cratered/hot sectors */
+  function updateDbspSectorSet(addedSectorIds = []) {
+    const prev = activeSectorZSet;
+    const weights = [];
+    for (let i = 0; i < craters.length; i += 1) {
+      if (craters[i].thermalDecay > 0.05) {
+        weights.push([1, { sectorId: craters[i].sectorId, hot: true }]);
+      }
+    }
+    for (const sid of addedSectorIds) {
+      weights.push([1, { sectorId: sid, hot: true }]);
+    }
+    const next = zsetFromWeighted(weights);
+    lastSectorDelta = zsetDiff(next, prev);
+    activeSectorZSet = zsetAdd(prev, lastSectorDelta);
+    dbspEpoch += 1;
+  }
+
+  /**
+   * Apply a deterministic crater or Dirt Ball mound stamp (idempotent on `stamp.id`).
+   */
+  function applyCraterStamp(rawStamp) {
+    if (!rawStamp) return null;
+    const hasDir = Array.isArray(rawStamp.dir) && rawStamp.dir.length === 3;
+    const hasWorldPos = Array.isArray(rawStamp.worldPos) && rawStamp.worldPos.length === 3;
+    if (!hasDir && !hasWorldPos) return null;
+
+    const id = String(rawStamp.id || `crater-${craterSeq++}`);
+    if (craterIds.has(id)) {
+      return craters.find((c) => c.id === id) || null;
+    }
+
+    const weapon = getWeaponSpec(rawStamp.weaponId);
+    const mechanics = computeUlgCraterMechanics(weapon, material, preset.ambientTempK);
+    const isDirtAdd = Boolean(rawStamp.isDirtAdd ?? mechanics.isDirtAdd);
+
+    const dir = hasDir ? normalize3(rawStamp.dir) : normalize3(rawStamp.worldPos);
+    const worldPos = hasWorldPos
+      ? [rawStamp.worldPos[0], rawStamp.worldPos[1], rawStamp.worldPos[2]]
+      : [dir[0] * PLANET_RADIUS_M, dir[1] * PLANET_RADIUS_M, dir[2] * PLANET_RADIUS_M];
+
+    const ulgNormalized = normalizeCraterStamp({
+      kind: weapon.id === "nuke" || weapon.id === "baby-nuke" || weapon.id === "deaths-head" ? 3 : 1,
+      x: worldPos[0],
+      z: worldPos[2],
+      radiusM: rawStamp.radiusM ?? mechanics.radiusM,
+      depthM: Math.abs(rawStamp.depthM ?? mechanics.depthM),
+      rimM: rawStamp.rimM ?? mechanics.rimM,
+      tempK: rawStamp.tempK ?? mechanics.peakTempK,
+      melt: rawStamp.melt ?? mechanics.meltFrac,
+      char: rawStamp.char ?? mechanics.charFrac,
+    });
+
+    const signedDepth = isDirtAdd ? -Math.abs(rawStamp.depthM ?? mechanics.depthM) : ulgNormalized.depthM;
+    const sectorId = directionToSectorId(topology === "terrain" ? worldPos : dir);
+    const tileKey = buildCraterTileKey({
+      universeSeed: matchSeed,
+      systemId: currentRoomId,
+      bodyId: activePlanetId,
+      tileX: Math.round(worldPos[0] / 8),
+      tileZ: Math.round(worldPos[2] / 8),
+    });
+
+    const stamp = {
+      id,
+      dir,
+      worldPos,
+      isDirtAdd,
+      sectorId,
+      tileKey,
+      weaponId: weapon.id,
+      shooterId: rawStamp.shooterId || "local",
+      radiusM: ulgNormalized.radiusM,
+      depthM: signedDepth,
+      rimM: isDirtAdd ? 0 : ulgNormalized.rimM,
+      tempK: isDirtAdd ? preset.ambientTempK : ulgNormalized.tempK,
+      melt: isDirtAdd ? 0 : ulgNormalized.melt,
+      char: isDirtAdd ? 0 : ulgNormalized.char,
+      shockPressureGPa: mechanics.shockPressureGPa,
+      thermalDecay: isDirtAdd ? 0 : 1.0,
+      createdAtS: Number.isFinite(rawStamp.createdAtS) ? rawStamp.createdAtS : simTimeS,
+      ulgNormalized,
+    };
+
+    craters.push(stamp);
+    craterIds.add(id);
+    if (craters.length > MAX_ACTIVE_CRATERS) {
+      const removed = craters.shift();
+      if (removed) craterIds.delete(removed.id);
+    }
+
+    terrainVersion += 1;
+
+    // Advance ULG 2.0 conservative continuum operator on every impact & update RLVR receipt
+    const stepOut = continuumOp.step(5e-4, 2);
+    lastReceipt = stepOut.receipt;
+    updateDbspSectorSet([sectorId]);
+
+    spawnImpactEjecta(stamp, rawStamp.isDirectHit ? 38 : 24);
+    return stamp;
+  }
+
+  function spawnImpactEjecta(stamp, count = 24) {
+    let origin;
+    let upDir;
+    if (topology === "terrain") {
+      origin = [stamp.worldPos[0], stamp.worldPos[1] + 0.45, stamp.worldPos[2]];
+      upDir = [0, 1, 0];
+    } else {
+      const sample = sampleSurfaceAtDirection(stamp.dir);
+      const r = sample.radius + 0.4;
+      origin = [stamp.dir[0] * r, stamp.dir[1] * r, stamp.dir[2] * r];
+      upDir = stamp.dir;
+    }
+
+    const ref = Math.abs(upDir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const t1 = normalize3(cross3(upDir, ref));
+    const t2 = normalize3(cross3(upDir, t1));
+    const rng = createSeededRng(
+      (matchSeed ^ Math.round((origin[0] + 100) * 1000) ^ (craters.length * 997)) >>> 0,
+    );
+
+    const speedBase = 5.5 + Math.abs(stamp.depthM) * 2.5;
+    const isFunky = stamp.weaponId === "funky-bomb";
+    const funkyPalette = [0xff1744, 0x00e676, 0x00e5ff, 0xffea00, 0xe040fb, 0xff9100];
+
+    for (let i = 0; i < count; i += 1) {
+      if (ejecta.length >= MAX_EJECTA_PARTICLES) ejecta.shift();
+      const az = rng() * Math.PI * 2;
+      const elev = 0.32 + rng() * 1.05;
+      const spd = speedBase * (0.45 + rng() * 1.05);
+      const cA = Math.cos(az);
+      const sA = Math.sin(az);
+      const cE = Math.cos(elev);
+      const sE = Math.sin(elev);
+
+      const vx = (upDir[0] * sE + (t1[0] * cA + t2[0] * sA) * cE) * spd;
+      const vy = (upDir[1] * sE + (t1[1] * cA + t2[1] * sA) * cE) * spd;
+      const vz = (upDir[2] * sE + (t1[2] * cA + t2[2] * sA) * cE) * spd;
+
+      const isMolten = !stamp.isDirtAdd && i % 3 !== 0 && (stamp.melt > 0.12 || stamp.weaponId.includes("nuke") || stamp.weaponId.includes("napalm"));
+      const phase =
+        stamp.weaponId.includes("nuke") || stamp.weaponId === "laser"
+          ? ULG_PHASE_CODES.PLASMA
+          : isMolten
+            ? ULG_PHASE_CODES.LIQUID
+            : ULG_PHASE_CODES.SOLID;
+
+      ejecta.push({
+        pos: [origin[0], origin[1], origin[2]],
+        vel: [vx, vy, vz],
+        tempK: isMolten ? stamp.tempK : preset.ambientTempK + 300,
+        phase,
+        radius: 0.24 + rng() * 0.36,
+        life: 1.0,
+        maxLife: 0.9 + rng() * 1.25,
+        age: 0,
+        colorHex: isFunky
+          ? funkyPalette[i % funkyPalette.length]
+          : stamp.isDirtAdd
+            ? 0xa1887f
+            : phase === ULG_PHASE_CODES.PLASMA
+              ? 0x00e5ff
+              : isMolten
+                ? preset.lavaColorHex
+                : preset.rimColorHex,
+      });
+    }
+  }
+
+  /**
+   * Spawn burning Napalm / Hot Napalm liquid fire pools that flow downhill along
+   * the terrain or spherical crust!
+   */
+  function spawnNapalmPools(impactPos, weaponSpec, shooterId) {
+    const count = weaponSpec.napalmPools || 6;
+    const duration = weaponSpec.napalmDurationS || 4.5;
+    const rng = createSeededRng((matchSeed ^ Math.round((impactPos[0] + 50) * 100) ^ tickCount) >>> 0);
+
+    for (let i = 0; i < count; i += 1) {
+      if (napalmPools.length >= MAX_NAPALM_POOLS) napalmPools.shift();
+      const ang = (i / count) * Math.PI * 2 + rng() * 0.5;
+      const spread = 1.0 + rng() * 2.5;
+      let pos;
+      if (topology === "terrain") {
+        const px = impactPos[0] + Math.cos(ang) * spread;
+        const pz = impactPos[2] + Math.sin(ang) * spread;
+        const s = sampleTerrainAtXZ(px, pz);
+        pos = [px, s.surfaceY + 0.35, pz];
+      } else {
+        const dir = normalize3(impactPos);
+        const ref = Math.abs(dir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const t1 = normalize3(cross3(dir, ref));
+        const t2 = normalize3(cross3(dir, t1));
+        const pDir = normalize3([
+          dir[0] + (t1[0] * Math.cos(ang) + t2[0] * Math.sin(ang)) * (spread / PLANET_RADIUS_M),
+          dir[1] + (t1[1] * Math.cos(ang) + t2[1] * Math.sin(ang)) * (spread / PLANET_RADIUS_M),
+          dir[2] + (t1[2] * Math.cos(ang) + t2[2] * Math.sin(ang)) * (spread / PLANET_RADIUS_M),
+        ]);
+        const r = sampleSurfaceAtDirection(pDir).radius + 0.35;
+        pos = [pDir[0] * r, pDir[1] * r, pDir[2] * r];
+      }
+
+      napalmPools.push({
+        id: `napalm-${tickCount}-${i}`,
+        shooterId,
+        weaponId: weaponSpec.id,
+        pos,
+        vel: [Math.cos(ang) * 2.8, 0, Math.sin(ang) * 2.8],
+        ageS: 0,
+        maxLifeS: duration * (0.8 + rng() * 0.4),
+        dps: weaponSpec.id === "hot-napalm" ? 24 : 14,
+        radiusM: weaponSpec.id === "hot-napalm" ? 2.1 : 1.6,
+        colorHex: weaponSpec.id === "hot-napalm" ? 0xff3d00 : 0xff7700,
+      });
+    }
+  }
+
+  /**
+   * Instant straight-line Plasma Laser raycast (ignores gravity & wind!).
+   */
+  function fireLaserBeam({
+    id = null,
+    shooterId = "local",
+    weaponId = "laser",
+    origin,
+    direction,
+    players = [],
+  }) {
+    const weapon = getWeaponSpec(weaponId);
+    const start = [origin[0], origin[1], origin[2]];
+    const dir = normalize3(direction);
+    const maxDist = weapon.laserRangeM || 95;
+    const stepM = 0.65;
+
+    let hitPos = [
+      start[0] + dir[0] * maxDist,
+      start[1] + dir[1] * maxDist,
+      start[2] + dir[2] * maxDist,
+    ];
+    let hitEntity = null;
+    let didHit = false;
+
+    for (let d = 1.6; d <= maxDist; d += stepM) {
+      const px = start[0] + dir[0] * d;
+      const py = start[1] + dir[1] * d;
+      const pz = start[2] + dir[2] * d;
+
+      // Check player hit
+      for (let p = 0; p < players.length; p += 1) {
+        const pl = players[p];
+        if (!pl || pl.alive === false || pl.id === shooterId || !Array.isArray(pl.position)) continue;
+        if (len3(px - pl.position[0], py - pl.position[1], pz - pl.position[2]) < TANK_RADIUS_M + 0.85) {
+          hitPos = [px, py, pz];
+          hitEntity = { kind: "player", id: pl.id };
+          didHit = true;
+          break;
+        }
+      }
+      if (didHit) break;
+
+      // Check target hit
+      for (let t = 0; t < targets.length; t += 1) {
+        const tgt = targets[t];
+        if (!tgt.alive) continue;
+        if (len3(px - tgt.position[0], py - tgt.position[1], pz - tgt.position[2]) < TARGET_RADIUS_M + 0.9) {
+          hitPos = [px, py, pz];
+          hitEntity = { kind: "target", id: tgt.id };
+          didHit = true;
+          break;
+        }
+      }
+      if (didHit) break;
+
+      // Check terrain/buildings or sphere crust
+      if (topology === "terrain") {
+        const surf = sampleTerrainAtXZ(px, pz, { includeBuildings: true });
+        if (py <= surf.surfaceY) {
+          hitPos = [px, surf.surfaceY, pz];
+          didHit = true;
+          break;
+        }
+      } else {
+        const r = len3(px, py, pz);
+        const surf = sampleSurfaceAtDirection([px, py, pz]);
+        if (r <= surf.radius + 0.2) {
+          const n = normalize3([px, py, pz]);
+          hitPos = [n[0] * surf.radius, n[1] * surf.radius, n[2] * surf.radius];
+          didHit = true;
+          break;
+        }
+      }
+    }
+
+    const beam = {
+      id: id || `laser-${shooterId}-${projectileSeq++}`,
+      shooterId,
+      start,
+      end: hitPos,
+      ageS: 0,
+      maxAgeS: 0.65,
+      colorHex: weapon.projectileColorHex,
+    };
+    laserBeams.push(beam);
+
+    let impactEvent = null;
+    if (didHit) {
+      impactEvent = resolveImpact({
+        projectileId: beam.id,
+        shooterId,
+        weaponId: weapon.id,
+        impactPos: hitPos,
+        hitEntity,
+        players,
+      });
+    }
+
+    return { beam, impactEvent };
+  }
+
+  /**
+   * Launch a deterministic ballistic / specialty projectile with ULG 2.0 `sf64`
+   * double-single coordinates, optional Heat Guidance homing, and Scorched Earth
+   * special behaviors (MIRV, Death's Head, Funky Bomb, Leapfrog, Roller, Napalm, Digger, Dirt Ball, Riot).
+   */
+  function spawnProjectile({
+    id = null,
+    shooterId = "local",
+    weaponId = "missile",
+    origin,
+    direction = null,
+    angleDeg = 45,
+    headingDeg = 0,
+    velocityPct = 50,
+    basis = null,
+    isSubmunition = false,
+    initialSpeedMS = null,
+    homing = false,
+    hopsRemaining = null,
+    tunnelStepsRemaining = null,
+    players = [],
+  }) {
+    const weapon = getWeaponSpec(weaponId);
+    const startPos = Array.isArray(origin)
+      ? [origin[0], origin[1], origin[2]]
+      : topology === "terrain"
+        ? [0, 8, 0]
+        : [0, 0, PLANET_RADIUS_M + 1.2];
+    const dir = direction
+      ? normalize3(direction)
+      : computeLaunchDirection(startPos, angleDeg, headingDeg, basis, topology);
+
+    // Instant Laser fires directly without queuing a ballistic shell
+    if (weapon.behavior === "laser" && !isSubmunition) {
+      const res = fireLaserBeam({
+        id,
+        shooterId,
+        weaponId: weapon.id,
+        origin: startPos,
+        direction: dir,
+        players,
+      });
+      return {
+        id: res.beam.id,
+        isLaser: true,
+        beam: res.beam,
+        impactEvent: res.impactEvent,
+        pos: [...startPos],
+        posDs: [splitF64ToDs(startPos[0]), splitF64ToDs(startPos[1]), splitF64ToDs(startPos[2])],
+        vel: [0, 0, 0],
+        alive: false,
+      };
+    }
+
+    const speedMS = Number.isFinite(initialSpeedMS)
+      ? initialSpeedMS
+      : computeMuzzleSpeedMS(velocityPct, getSurfaceGravity(), topology);
+
+    const projId = String(id || `proj-${shooterId}-${projectileSeq++}`);
+    const launchOffset = isSubmunition ? 0.15 : 1.35;
+    const px = startPos[0] + dir[0] * launchOffset;
+    const py = startPos[1] + dir[1] * launchOffset;
+    const pz = startPos[2] + dir[2] * launchOffset;
+
+    const proj = {
+      id: projId,
+      shooterId,
+      weaponId: weapon.id,
+      behavior: weapon.behavior || "ballistic",
+      isSubmunition: Boolean(isSubmunition),
+      homing: Boolean(homing),
+      rolling: false,
+      rollAgeS: 0,
+      maxRollS: weapon.maxRollS || 4.5,
+      hopsRemaining:
+        Number.isInteger(hopsRemaining)
+          ? hopsRemaining
+          : weapon.behavior === "leapfrog" && !isSubmunition
+            ? (weapon.hopsRemaining ?? 2)
+            : 0,
+      tunnelStepsRemaining:
+        Number.isInteger(tunnelStepsRemaining)
+          ? tunnelStepsRemaining
+          : weapon.behavior === "digger" && !isSubmunition
+            ? (weapon.tunnelSteps ?? 3)
+            : 0,
+      pos: [px, py, pz],
+      posDs: [splitF64ToDs(px), splitF64ToDs(py), splitF64ToDs(pz)],
+      vel: [dir[0] * speedMS, dir[1] * speedMS, dir[2] * speedMS],
+      trail: [[px, py, pz]],
+      ageS: 0,
+      hasSplit: isSubmunition || weapon.behavior !== "mirv",
+      splitDelayS: 0.85,
+      colorHex: weapon.projectileColorHex,
+      trailColorHex: weapon.trailColorHex,
+      alive: true,
+    };
+
+    projectiles.push(proj);
+    if (projectiles.length > MAX_PROJECTILES) {
+      projectiles.shift();
+    }
+    return proj;
+  }
+
+  /**
+   * Evaluate blast damage & shockwave knockback (respecting shield absorption if callers inspect it).
+   */
+  function evaluateBlastDamage(impactPos, weaponId, entities = []) {
+    const weapon = getWeaponSpec(weaponId);
+    const hits = [];
+    for (let i = 0; i < entities.length; i += 1) {
+      const ent = entities[i];
+      if (!ent || ent.alive === false || !Array.isArray(ent.position)) continue;
+      const dx = ent.position[0] - impactPos[0];
+      const dy = ent.position[1] - impactPos[1];
+      const dz = ent.position[2] - impactPos[2];
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist <= weapon.blastRadiusM) {
+        const falloff = clamp(1 - dist / weapon.blastRadiusM, 0.15, 1.0);
+        const damage = Math.round(weapon.maxDamage * (0.32 + 0.68 * falloff));
+        const pushDir =
+          dist > 1e-4
+            ? [dx / dist, dy / dist, dz / dist]
+            : topology === "terrain"
+              ? [0, 1, 0]
+              : normalize3(ent.position);
+        hits.push({
+          id: ent.id,
+          distance: dist,
+          damage,
+          directHit: dist < 2.0,
+          knockback: [
+            pushDir[0] * weapon.knockback * falloff,
+            pushDir[1] * weapon.knockback * falloff,
+            pushDir[2] * weapon.knockback * falloff,
+          ],
+        });
+      }
+    }
+    return hits;
+  }
+
+  function resolveImpact({
+    projectileId,
+    shooterId,
+    weaponId,
+    impactPos,
+    hitEntity = null,
+    players = [],
+    proj = null,
+  }) {
+    const weapon = getWeaponSpec(weaponId);
+    const impactDir = normalize3(impactPos);
+
+    const stamp = applyCraterStamp({
+      id: `crater-${projectileId}`,
+      dir: impactDir,
+      worldPos: impactPos,
+      weaponId: weapon.id,
+      shooterId,
+      isDirectHit: Boolean(hitEntity),
+      createdAtS: simTimeS,
+    });
+
+    // Damage & collapse any 3D buildings in the blast zone!
+    const collapsedBuildings = damageBuildingsAt(impactPos, weapon);
+
+    // Special post-impact weapon behaviors:
+    if (weapon.behavior === "napalm" && (!proj || !proj.isSubmunition)) {
+      spawnNapalmPools(impactPos, weapon, shooterId);
+    }
+
+    if (weapon.behavior === "funky" && (!proj || !proj.isSubmunition)) {
+      const fCount = weapon.funkyCount || 7;
+      const rng = createSeededRng((matchSeed ^ Math.round((impactPos[0] + 100) * 97) ^ tickCount) >>> 0);
+      const up = topology === "terrain" ? [0, 1, 0] : impactDir;
+      const ref = Math.abs(up[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const t1 = normalize3(cross3(up, ref));
+      const t2 = normalize3(cross3(up, t1));
+      for (let f = 0; f < fCount; f += 1) {
+        const az = rng() * Math.PI * 2;
+        const elev = 0.55 + rng() * 0.85;
+        const dir = normalize3([
+          up[0] * Math.sin(elev) + (t1[0] * Math.cos(az) + t2[0] * Math.sin(az)) * Math.cos(elev),
+          up[1] * Math.sin(elev) + (t1[1] * Math.cos(az) + t2[1] * Math.sin(az)) * Math.cos(elev),
+          up[2] * Math.sin(elev) + (t1[2] * Math.cos(az) + t2[2] * Math.sin(az)) * Math.cos(elev),
+        ]);
+        spawnProjectile({
+          id: `${projectileId}-funky-${f}`,
+          shooterId,
+          weaponId: "baby-missile",
+          origin: [impactPos[0] + up[0] * 0.8, impactPos[1] + up[1] * 0.8, impactPos[2] + up[2] * 0.8],
+          direction: dir,
+          initialSpeedMS: 9.5 + rng() * 9.0,
+          isSubmunition: true,
+        });
+      }
+    }
+
+    if (proj && proj.hopsRemaining > 0) {
+      const up = topology === "terrain" ? [0, 1, 0] : impactDir;
+      const horiz = [
+        proj.vel[0] - up[0] * dot3(proj.vel, up),
+        proj.vel[1] - up[1] * dot3(proj.vel, up),
+        proj.vel[2] - up[2] * dot3(proj.vel, up),
+      ];
+      const hDir = len3(horiz[0], horiz[1], horiz[2]) > 0.1 ? normalize3(horiz) : [1, 0, 0];
+      const hopDir = normalize3([
+        hDir[0] * 0.62 + up[0] * 0.78,
+        hDir[1] * 0.62 + up[1] * 0.78,
+        hDir[2] * 0.62 + up[2] * 0.78,
+      ]);
+      spawnProjectile({
+        id: `${projectileId}-hop-${proj.hopsRemaining}`,
+        shooterId,
+        weaponId: "leapfrog",
+        origin: [impactPos[0] + up[0] * 0.9, impactPos[1] + up[1] * 0.9, impactPos[2] + up[2] * 0.9],
+        direction: hopDir,
+        initialSpeedMS: clamp(len3(proj.vel[0], proj.vel[1], proj.vel[2]) * 0.72, 9.0, 18.0),
+        hopsRemaining: proj.hopsRemaining - 1,
+        isSubmunition: true,
+      });
+    }
+
+    if (proj && proj.tunnelStepsRemaining > 1) {
+      // Digger drills extra deep trench craters along its entry vector!
+      const vDir = normalize3(proj.vel);
+      for (let stepIdx = 1; stepIdx < proj.tunnelStepsRemaining; stepIdx += 1) {
+        const drillPos = [
+          impactPos[0] + vDir[0] * stepIdx * 2.2,
+          impactPos[1] + vDir[1] * stepIdx * 1.4,
+          impactPos[2] + vDir[2] * stepIdx * 2.2,
+        ];
+        applyCraterStamp({
+          id: `crater-${projectileId}-dig-${stepIdx}`,
+          dir: normalize3(drillPos),
+          worldPos: drillPos,
+          weaponId: "digger",
+          shooterId,
+          radiusM: 3.6,
+          depthM: 3.6,
+          createdAtS: simTimeS,
+        });
+        damageBuildingsAt(drillPos, weapon);
+      }
+    }
+
+    refreshEntitySurfaceHeights();
+
+    // Target hits
+    const destroyedTargets = [];
+    for (let t = 0; t < targets.length; t += 1) {
+      const tgt = targets[t];
+      if (!tgt.alive) continue;
+      const dist = len3(
+        tgt.position[0] - impactPos[0],
+        tgt.position[1] - impactPos[1],
+        tgt.position[2] - impactPos[2],
+      );
+      if (
+        (hitEntity?.kind === "target" && hitEntity.id === tgt.id) ||
+        dist <= weapon.blastRadiusM * 0.85
+      ) {
+        tgt.alive = false;
+        tgt.hp = 0;
+        destroyedTargets.push(tgt.id);
+        if (typeof onTargetDestroyed === "function") {
+          onTargetDestroyed({ targetId: tgt.id, shooterId, impactPos });
+        }
+      }
+    }
+
+    const playerHits = evaluateBlastDamage(impactPos, weapon.id, players);
+
+    const impactEvent = {
+      projectileId,
+      shooterId,
+      weaponId: weapon.id,
+      position: impactPos,
+      dir: impactDir,
+      directHit: hitEntity,
+      destroyedTargets,
+      collapsedBuildings,
+      playerHits,
+      crater: stamp,
+    };
+
+    if (typeof onImpact === "function") {
+      onImpact(impactEvent);
+    }
+    return impactEvent;
+  }
+
+  /** Deterministic seeded target generation */
+  function generateTargets(count = targetCount, seedOverride = null) {
+    targets.length = 0;
+    const rng = createSeededRng((seedOverride ?? matchSeed) ^ 0x51a7c0de);
+    for (let i = 0; i < count; i += 1) {
+      let projected;
+      let dir;
+      if (topology === "terrain") {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2 + rng() * 0.5;
+        const rad = 10 + rng() * (TERRAIN_HALF_SPAN_M * 0.55);
+        projected = projectToSurface([Math.cos(ang) * rad, 15, Math.sin(ang) * rad], TARGET_RADIUS_M);
+        dir = [0, 1, 0];
+      } else {
+        const theta = rng() * Math.PI * 2;
+        const phi = Math.acos(2 * rng() - 1);
+        dir = normalize3([
+          Math.sin(phi) * Math.cos(theta),
+          Math.cos(phi),
+          Math.sin(phi) * Math.sin(theta),
+        ]);
+        projected = projectToSurface(dir, TARGET_RADIUS_M);
+      }
+      targets.push({
+        id: `target-${i + 1}`,
+        dir,
+        position: projected.position,
+        alive: true,
+        hp: 100,
+        sectorId: projected.surface.sectorId,
+      });
+    }
+    return targets;
+  }
+
+  /** Deterministic supply / fuel drop crates */
+  function generateFuelPods(count = 4, seedOverride = null) {
+    fuelPods.length = 0;
+    const rng = createSeededRng((seedOverride ?? matchSeed) ^ 0xfeedf00d);
+    for (let i = 0; i < count; i += 1) {
+      let projected;
+      let dir;
+      if (topology === "terrain") {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2 + 0.4;
+        const rad = 8 + rng() * 18;
+        projected = projectToSurface([Math.cos(ang) * rad, 15, Math.sin(ang) * rad], FUEL_POD_RADIUS_M);
+        dir = [0, 1, 0];
+      } else {
+        const theta = rng() * Math.PI * 2;
+        const phi = Math.acos(2 * rng() - 1);
+        dir = normalize3([
+          Math.sin(phi) * Math.cos(theta),
+          Math.cos(phi),
+          Math.sin(phi) * Math.sin(theta),
+        ]);
+        projected = projectToSurface(dir, FUEL_POD_RADIUS_M);
+      }
+      fuelPods.push({
+        id: `fuel-${i + 1}`,
+        dir,
+        position: projected.position,
+        fuelAmount: 35,
+        active: true,
+        respawnAtS: 0,
+      });
+    }
+    return fuelPods;
+  }
+
+  function destroyTargetById(targetId) {
+    const t = targets.find((item) => item.id === targetId);
+    if (!t || !t.alive) return false;
+    t.alive = false;
+    t.hp = 0;
+    return true;
+  }
+
+  function refreshEntitySurfaceHeights() {
+    for (let i = 0; i < targets.length; i += 1) {
+      if (!targets[i].alive) continue;
+      const p = projectToSurface(topology === "terrain" ? targets[i].position : targets[i].dir, TARGET_RADIUS_M);
+      targets[i].position = p.position;
+    }
+    for (let i = 0; i < fuelPods.length; i += 1) {
+      const p = projectToSurface(topology === "terrain" ? fuelPods[i].position : fuelPods[i].dir, FUEL_POD_RADIUS_M);
+      fuelPods[i].position = p.position;
+    }
+  }
+
+  /**
+   * Compute spawn position for slot `slotIndex` on either topology (putting city tanks
+   * on dramatic rooftops or high plazas, alpine tanks on mountain ridges, and sphere
+   * tanks at antipodal Fibonacci coordinates!).
+   */
+  function getSpawnForSlot(slotIndex = 0, totalSlots = 8) {
+    if (topology === "terrain") {
+      // On city/foundry worlds, try placing players on intact building rooftops first!
+      const rooftops = buildings.filter((b) => b.topology === "terrain" && b.intactFloors > 0);
+      if (rooftops.length >= 2 && preset.biome === "city") {
+        const pick = rooftops[((Math.trunc(slotIndex) * 3) % rooftops.length + rooftops.length) % rooftops.length];
+        const proj = projectToSurface([pick.x, 30, pick.z], TANK_RADIUS_M);
+        return { position: proj.position, normal: [0, 1, 0], dir: [0, 1, 0] };
+      }
+      const [sx, sz] = getTerrainSpawnXZ(slotIndex, totalSlots, matchSeed);
+      const proj = projectToSurface([sx, 30, sz], TANK_RADIUS_M);
+      return { position: proj.position, normal: [0, 1, 0], dir: [0, 1, 0] };
+    }
+    const dir = getFibonacciSpawnDirection(slotIndex, totalSlots);
+    const proj = projectToSurface(dir, TANK_RADIUS_M);
+    return { position: proj.position, normal: dir, dir };
+  }
+
+  /**
+   * Advance the simulation by `dtS` seconds:
+   *  - Thermal crater cooling
+   *  - Ballistic `sf64` projectiles (gravity + 3D wind + Mag Deflector + Heat Guidance + MIRV + Rollers)
+   *  - Flowing Napalm pools
+   *  - Ejecta particles & laser beam fadeouts
+   */
+  function step(dtS = 1 / 60, { players = [] } = {}) {
+    const dt = clamp(Number(dtS) || 1 / 60, 1e-4, 0.05);
+    const gSurf = getSurfaceGravity();
+    const GM = getGravitationalParameterGM();
+    simTimeS += dt;
+    tickCount += 1;
+
+    // 1. Thermal crater cooling
+    const alphaTherm = clamp(
+      ((material.kTh || 10) / Math.max(1e4, (material.rho0 || 4000) * (material.cp || 600))) * 2200,
+      0.014,
+      0.14,
+    );
+    let cooledAny = false;
+    for (let i = 0; i < craters.length; i += 1) {
+      if (craters[i].thermalDecay > 0.04) {
+        craters[i].thermalDecay = Math.max(0.04, craters[i].thermalDecay * Math.exp(-alphaTherm * dt));
+        cooledAny = true;
+      }
+    }
+    if (cooledAny && tickCount % 30 === 0) {
+      updateDbspSectorSet();
+    }
+
+    // 2. Fade laser beams
+    for (let i = laserBeams.length - 1; i >= 0; i -= 1) {
+      laserBeams[i].ageS += dt;
+      if (laserBeams[i].ageS >= laserBeams[i].maxAgeS) {
+        laserBeams.splice(i, 1);
+      }
+    }
+
+    // 3. Respawn & collect fuel pods
+    for (let i = 0; i < fuelPods.length; i += 1) {
+      const pod = fuelPods[i];
+      if (!pod.active && simTimeS >= pod.respawnAtS) pod.active = true;
+      if (!pod.active) continue;
+      for (let p = 0; p < players.length; p += 1) {
+        const pl = players[p];
+        if (!pl || pl.alive === false || !Array.isArray(pl.position)) continue;
+        if (len3(pl.position[0] - pod.position[0], pl.position[1] - pod.position[1], pl.position[2] - pod.position[2]) < TANK_RADIUS_M + FUEL_POD_RADIUS_M + 0.6) {
+          pod.active = false;
+          pod.respawnAtS = simTimeS + 20.0;
+          if (typeof onFuelPodCollected === "function") {
+            onFuelPodCollected({ podId: pod.id, playerId: pl.id, fuelAmount: pod.fuelAmount });
+          }
+          break;
+        }
+      }
+    }
+
+    const impacts = [];
+
+    // 4. Advance active projectiles
+    for (let i = projectiles.length - 1; i >= 0; i -= 1) {
+      const proj = projectiles[i];
+      if (!proj.alive) {
+        projectiles.splice(i, 1);
+        continue;
+      }
+      proj.ageS += dt;
+
+      // MIRV & Death's Head split near apex or timer!
+      if (!proj.hasSplit) {
+        const radialVel =
+          topology === "terrain"
+            ? proj.vel[1]
+            : dot3(proj.vel, normalize3(proj.pos));
+        if ((proj.ageS >= 0.45 && radialVel <= 0.6) || proj.ageS >= 1.15) {
+          proj.hasSplit = true;
+          const spec = getWeaponSpec(proj.weaponId);
+          const velNorm = normalize3(proj.vel);
+          const speed = Math.max(6.0, len3(proj.vel[0], proj.vel[1], proj.vel[2]));
+          const ref = Math.abs(velNorm[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+          const p1 = normalize3(cross3(velNorm, ref));
+          const p2 = normalize3(cross3(velNorm, p1));
+          const count = spec.splitCount || 5;
+          const spread = spec.splitSpread || 0.22;
+          const subWeapon = proj.weaponId === "deaths-head" ? "baby-nuke" : "missile";
+
+          for (let s = 0; s < count; s += 1) {
+            const ang = (s / count) * Math.PI * 2;
+            const ringScale = s === 0 && count >= 9 ? 0.0 : spread;
+            const subDir = normalize3([
+              velNorm[0] + (p1[0] * Math.cos(ang) + p2[0] * Math.sin(ang)) * ringScale,
+              velNorm[1] + (p1[1] * Math.cos(ang) + p2[1] * Math.sin(ang)) * ringScale,
+              velNorm[2] + (p1[2] * Math.cos(ang) + p2[2] * Math.sin(ang)) * ringScale,
+            ]);
+            spawnProjectile({
+              id: `${proj.id}-sub-${s}`,
+              shooterId: proj.shooterId,
+              weaponId: subWeapon,
+              origin: proj.pos,
+              direction: subDir,
+              initialSpeedMS: speed * 1.03,
+              isSubmunition: true,
+            });
+          }
+          proj.alive = false;
+          projectiles.splice(i, 1);
+          continue;
+        }
+      }
+
+      // Ground-hugging Roller / Heavy Roller downhill physics!
+      if (proj.rolling) {
+        proj.rollAgeS += dt;
+        const eps = 0.85;
+        let detonateRoller = proj.rollAgeS >= proj.maxRollS;
+
+        if (topology === "terrain") {
+          const hC = sampleTerrainAtXZ(proj.pos[0], proj.pos[2]).surfaceY;
+          const gx = (sampleTerrainAtXZ(proj.pos[0] + eps, proj.pos[2]).surfaceY - hC) / eps;
+          const gz = (sampleTerrainAtXZ(proj.pos[0], proj.pos[2] + eps).surfaceY - hC) / eps;
+          proj.vel[0] = (proj.vel[0] - gx * gSurf * 1.6 * dt) * (1 - 0.35 * dt);
+          proj.vel[2] = (proj.vel[2] - gz * gSurf * 1.6 * dt) * (1 - 0.35 * dt);
+          proj.pos[0] += proj.vel[0] * dt;
+          proj.pos[2] += proj.vel[2] * dt;
+          const nextSurf = sampleTerrainAtXZ(proj.pos[0], proj.pos[2]);
+          proj.pos[1] = nextSurf.surfaceY + 0.45;
+          if (Math.hypot(proj.vel[0], proj.vel[2]) < 1.1 && proj.rollAgeS > 0.6) {
+            detonateRoller = true;
+          }
+          if (proj.pos[1] < (preset.seaLevelY ?? -4.2) + 0.2) {
+            detonateRoller = true;
+          }
+        } else {
+          // Spherical downhill roll into craters!
+          const n = normalize3(proj.pos);
+          const ref = Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+          const t1 = normalize3(cross3(n, ref));
+          const t2 = normalize3(cross3(n, t1));
+          const r0 = sampleSurfaceAtDirection(n).radius;
+          const r1 = sampleSurfaceAtDirection(normalize3([n[0] + t1[0] * 0.04, n[1] + t1[1] * 0.04, n[2] + t1[2] * 0.04])).radius;
+          const r2 = sampleSurfaceAtDirection(normalize3([n[0] + t2[0] * 0.04, n[1] + t2[1] * 0.04, n[2] + t2[2] * 0.04])).radius;
+          const g1 = (r1 - r0) / 0.8;
+          const g2 = (r2 - r0) / 0.8;
+          proj.vel[0] = (proj.vel[0] - (t1[0] * g1 + t2[0] * g2) * gSurf * dt) * (1 - 0.3 * dt);
+          proj.vel[1] = (proj.vel[1] - (t1[1] * g1 + t2[1] * g2) * gSurf * dt) * (1 - 0.3 * dt);
+          proj.vel[2] = (proj.vel[2] - (t1[2] * g1 + t2[2] * g2) * gSurf * dt) * (1 - 0.3 * dt);
+          const nextDir = normalize3([
+            proj.pos[0] + proj.vel[0] * dt,
+            proj.pos[1] + proj.vel[1] * dt,
+            proj.pos[2] + proj.vel[2] * dt,
+          ]);
+          const nr = sampleSurfaceAtDirection(nextDir).radius + 0.45;
+          proj.pos = [nextDir[0] * nr, nextDir[1] * nr, nextDir[2] * nr];
+          if (len3(proj.vel[0], proj.vel[1], proj.vel[2]) < 1.2 && proj.rollAgeS > 0.6) {
+            detonateRoller = true;
+          }
+        }
+
+        proj.posDs = [splitF64ToDs(proj.pos[0]), splitF64ToDs(proj.pos[1]), splitF64ToDs(proj.pos[2])];
+        if (tickCount % 2 === 0) {
+          proj.trail.push([proj.pos[0], proj.pos[1], proj.pos[2]]);
+          if (proj.trail.length > 36) proj.trail.shift();
+        }
+
+        // Check proximity to enemy tanks while rolling
+        let hitEnt = null;
+        for (let p = 0; p < players.length; p += 1) {
+          const pl = players[p];
+          if (!pl || pl.alive === false || !Array.isArray(pl.position)) continue;
+          if (pl.id === proj.shooterId && proj.ageS < 1.0) continue;
+          if (len3(proj.pos[0] - pl.position[0], proj.pos[1] - pl.position[1], proj.pos[2] - pl.position[2]) < TANK_RADIUS_M + 1.0) {
+            hitEnt = { kind: "player", id: pl.id };
+            detonateRoller = true;
+            break;
+          }
+        }
+
+        if (detonateRoller) {
+          impacts.push(
+            resolveImpact({
+              projectileId: proj.id,
+              shooterId: proj.shooterId,
+              weaponId: proj.weaponId,
+              impactPos: [...proj.pos],
+              hitEntity: hitEnt,
+              players,
+              proj,
+            }),
+          );
+          proj.alive = false;
+          projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Compute acceleration: gravity + 3D wind + Heat Guidance + Mag Deflector repulsion!
+      const computeAccel = (px, py, pz) => {
+        let ax = windVec[0] * 0.28;
+        let ay = 0;
+        let az = windVec[2] * 0.28;
+
+        if (topology === "terrain") {
+          ay -= gSurf;
+        } else {
+          const r = Math.max(4.0, len3(px, py, pz));
+          const invR3 = -GM / (r * r * r);
+          ax += px * invR3;
+          ay += py * invR3;
+          az += pz * invR3;
+        }
+
+        // Mag Deflector shields repel incoming enemy shells!
+        for (let p = 0; p < players.length; p += 1) {
+          const pl = players[p];
+          if (!pl || pl.alive === false || pl.id === proj.shooterId) continue;
+          if (pl.shieldType !== "mag" || (pl.shieldHp || 0) <= 0 || !Array.isArray(pl.position)) continue;
+          const dx = px - pl.position[0];
+          const dy = py - pl.position[1];
+          const dz = pz - pl.position[2];
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist > 0.2 && dist < 9.5) {
+            const strength = 36.0 * (1 - dist / 9.5);
+            ax += (dx / dist) * strength;
+            ay += (dy / dist) * strength;
+            az += (dz / dist) * strength;
+          }
+        }
+
+        // Heat Guidance gently curves shell toward closest enemy tank!
+        if (proj.homing && proj.ageS > 0.25) {
+          let bestDist = Infinity;
+          let bestTarget = null;
+          for (let p = 0; p < players.length; p += 1) {
+            const pl = players[p];
+            if (!pl || pl.alive === false || pl.id === proj.shooterId || !Array.isArray(pl.position)) continue;
+            const d = len3(pl.position[0] - px, pl.position[1] - py, pl.position[2] - pz);
+            if (d < bestDist) {
+              bestDist = d;
+              bestTarget = pl;
+            }
+          }
+          if (bestTarget && bestDist > 0.5 && bestDist < 55) {
+            const toX = (bestTarget.position[0] - px) / bestDist;
+            const toY = (bestTarget.position[1] - py) / bestDist;
+            const toZ = (bestTarget.position[2] - pz) / bestDist;
+            ax += toX * 14.0;
+            ay += toY * 14.0;
+            az += toZ * 14.0;
+          }
+        }
+
+        return [ax, ay, az];
+      };
+
+      // Symplectic Velocity-Verlet step with ULG 2.0 sf64 coordinate pair
+      const [ax0, ay0, az0] = computeAccel(proj.pos[0], proj.pos[1], proj.pos[2]);
+      const vxHalf = proj.vel[0] + 0.5 * ax0 * dt;
+      const vyHalf = proj.vel[1] + 0.5 * ay0 * dt;
+      const vzHalf = proj.vel[2] + 0.5 * az0 * dt;
+
+      const nx = proj.pos[0] + vxHalf * dt;
+      const ny = proj.pos[1] + vyHalf * dt;
+      const nz = proj.pos[2] + vzHalf * dt;
+      proj.pos[0] = nx;
+      proj.pos[1] = ny;
+      proj.pos[2] = nz;
+      proj.posDs[0] = splitF64ToDs(nx);
+      proj.posDs[1] = splitF64ToDs(ny);
+      proj.posDs[2] = splitF64ToDs(nz);
+
+      const [ax1, ay1, az1] = computeAccel(nx, ny, nz);
+      proj.vel[0] = vxHalf + 0.5 * ax1 * dt;
+      proj.vel[1] = vyHalf + 0.5 * ay1 * dt;
+      proj.vel[2] = vzHalf + 0.5 * az1 * dt;
+
+      if (tickCount % 2 === 0) {
+        proj.trail.push([nx, ny, nz]);
+        if (proj.trail.length > 42) proj.trail.shift();
+      }
+
+      // Bounds / timeout check
+      const outOfBounds =
+        topology === "terrain"
+          ? Math.abs(nx) > TERRAIN_HALF_SPAN_M * 1.45 ||
+            Math.abs(nz) > TERRAIN_HALF_SPAN_M * 1.45 ||
+            ny < (preset.seaLevelY ?? -4.2) - 4.0
+          : len3(nx, ny, nz) > 170;
+      if (outOfBounds || proj.ageS > 24) {
+        proj.alive = false;
+        projectiles.splice(i, 1);
+        continue;
+      }
+
+      // Direct player collision
+      let hitEntity = null;
+      for (let p = 0; p < players.length; p += 1) {
+        const pl = players[p];
+        if (!pl || pl.alive === false || !Array.isArray(pl.position)) continue;
+        if (pl.id === proj.shooterId && proj.ageS < 0.75) continue;
+        if (len3(nx - pl.position[0], ny - pl.position[1], nz - pl.position[2]) < TANK_RADIUS_M + 0.8) {
+          hitEntity = { kind: "player", id: pl.id };
+          break;
+        }
+      }
+
+      // Direct target collision
+      if (!hitEntity) {
+        for (let t = 0; t < targets.length; t += 1) {
+          const tgt = targets[t];
+          if (!tgt.alive) continue;
+          if (len3(nx - tgt.position[0], ny - tgt.position[1], nz - tgt.position[2]) < TARGET_RADIUS_M + 1.15) {
+            hitEntity = { kind: "target", id: tgt.id };
+            break;
+          }
+        }
+      }
+
+      // Surface / building collision
+      let hitSurface = false;
+      let impactPos = [nx, ny, nz];
+      if (topology === "terrain") {
+        const surf = sampleTerrainAtXZ(nx, nz, { includeBuildings: true });
+        if (ny <= surf.surfaceY + 0.35) {
+          hitSurface = true;
+          impactPos = [nx, surf.surfaceY, nz];
+        }
+      } else {
+        const r = len3(nx, ny, nz);
+        const dir = normalize3([nx, ny, nz]);
+        const surf = sampleSurfaceAtDirection(dir);
+        if (r <= surf.radius + 0.42) {
+          hitSurface = true;
+          impactPos = [dir[0] * surf.radius, dir[1] * surf.radius, dir[2] * surf.radius];
+        }
+      }
+
+      if (hitEntity || hitSurface) {
+        // Roller switches into downhill rolling mode on first surface contact!
+        if (proj.behavior === "roller" && !hitEntity && !proj.rolling) {
+          proj.rolling = true;
+          proj.pos = [impactPos[0], impactPos[1] + 0.45, impactPos[2]];
+          proj.vel = [proj.vel[0] * 0.55, 0, proj.vel[2] * 0.55];
+          continue;
+        }
+
+        impacts.push(
+          resolveImpact({
+            projectileId: proj.id,
+            shooterId: proj.shooterId,
+            weaponId: proj.weaponId,
+            impactPos,
+            hitEntity,
+            players,
+            proj,
+          }),
+        );
+        proj.alive = false;
+        projectiles.splice(i, 1);
+      }
+    }
+
+    // 5. Advance flowing Napalm liquid fire pools
+    for (let i = napalmPools.length - 1; i >= 0; i -= 1) {
+      const pool = napalmPools[i];
+      pool.ageS += dt;
+      if (pool.ageS >= pool.maxLifeS) {
+        napalmPools.splice(i, 1);
+        continue;
+      }
+      if (topology === "terrain") {
+        const eps = 0.7;
+        const hC = sampleTerrainAtXZ(pool.pos[0], pool.pos[2]).surfaceY;
+        const gx = (sampleTerrainAtXZ(pool.pos[0] + eps, pool.pos[2]).surfaceY - hC) / eps;
+        const gz = (sampleTerrainAtXZ(pool.pos[0], pool.pos[2] + eps).surfaceY - hC) / eps;
+        pool.vel[0] = (pool.vel[0] - gx * gSurf * 0.8 * dt) * (1 - 1.6 * dt);
+        pool.vel[2] = (pool.vel[2] - gz * gSurf * 0.8 * dt) * (1 - 1.6 * dt);
+        pool.pos[0] += pool.vel[0] * dt;
+        pool.pos[2] += pool.vel[2] * dt;
+        pool.pos[1] = sampleTerrainAtXZ(pool.pos[0], pool.pos[2]).surfaceY + 0.3;
+      }
+
+      // Burn nearby tanks at ~4 Hz
+      if (tickCount % 15 === 0 && typeof onNapalmTick === "function") {
+        for (let p = 0; p < players.length; p += 1) {
+          const pl = players[p];
+          if (!pl || pl.alive === false || !Array.isArray(pl.position)) continue;
+          const d = len3(pl.position[0] - pool.pos[0], pl.position[1] - pool.pos[1], pl.position[2] - pool.pos[2]);
+          if (d <= pool.radiusM + TANK_RADIUS_M) {
+            onNapalmTick({
+              victimId: pl.id,
+              attackerId: pool.shooterId,
+              weaponId: pool.weaponId,
+              damage: Math.max(3, Math.round(pool.dps * 0.25)),
+            });
+          }
+        }
+      }
+    }
+
+    // 6. Advance ejecta debris particles
+    for (let i = ejecta.length - 1; i >= 0; i -= 1) {
+      const p = ejecta[i];
+      p.age += dt;
+      p.life = Math.max(0, 1 - p.age / p.maxLife);
+      if (p.life <= 0) {
+        ejecta.splice(i, 1);
+        continue;
+      }
+      if (topology === "terrain") {
+        p.vel[1] -= gSurf * dt;
+        p.pos[0] += p.vel[0] * dt;
+        p.pos[1] += p.vel[1] * dt;
+        p.pos[2] += p.vel[2] * dt;
+      } else {
+        const r = Math.max(5.0, len3(p.pos[0], p.pos[1], p.pos[2]));
+        const invR3 = -GM / (r * r * r);
+        p.vel[0] += p.pos[0] * invR3 * dt;
+        p.vel[1] += p.pos[1] * invR3 * dt;
+        p.vel[2] += p.pos[2] * invR3 * dt;
+        p.pos[0] += p.vel[0] * dt;
+        p.pos[1] += p.vel[1] * dt;
+        p.pos[2] += p.vel[2] * dt;
+      }
+    }
+
+    return {
+      simTimeS,
+      tickCount,
+      impacts,
+      terrainVersion,
+      buildingVersion,
+      activeProjectiles: projectiles.length,
+      activeNapalm: napalmPools.length,
+      activeEjecta: ejecta.length,
+      isSettled: projectiles.length === 0 && napalmPools.length === 0 && laserBeams.length === 0,
+    };
+  }
+
+  /**
+   * Build validated ULG 2.0 read-only `ViewFrameDescriptor` (`@ulg-view/renderContract.js`).
+   */
+  function buildReadOnlyViewFrame({ players = [], camera = null } = {}) {
+    const aliveTargets = targets.filter((t) => t.alive);
+    const totalCount = Math.max(
+      1,
+      players.length + aliveTargets.length + projectiles.length + napalmPools.length + ejecta.length,
+    );
+
+    const positions = new Float32Array(totalCount * 3);
+    const velocities = new Float32Array(totalCount * 3);
+    const temperatures = new Float32Array(totalCount);
+    const phases = new Uint8Array(totalCount);
+    const radii = new Float32Array(totalCount);
+    const pressures = new Float32Array(totalCount);
+    const densities = new Float32Array(totalCount);
+    const materialIds = new Uint16Array(totalCount);
+
+    let cursor = 0;
+    const writeItem = (pos, vel, tempK, phase, radius, matId) => {
+      positions[cursor * 3 + 0] = pos[0];
+      positions[cursor * 3 + 1] = pos[1];
+      positions[cursor * 3 + 2] = pos[2];
+      velocities[cursor * 3 + 0] = vel[0];
+      velocities[cursor * 3 + 1] = vel[1];
+      velocities[cursor * 3 + 2] = vel[2];
+      temperatures[cursor] = tempK;
+      phases[cursor] = phase;
+      radii[cursor] = radius;
+      pressures[cursor] = 101325;
+      densities[cursor] = material.rho0 || 4000;
+      materialIds[cursor] = matId;
+      cursor += 1;
+    };
+
+    for (const pl of players) {
+      if (!pl || !Array.isArray(pl.position)) continue;
+      writeItem(pl.position, pl.velocity || [0, 0, 0], preset.ambientTempK + 40, ULG_PHASE_CODES.SOLID, TANK_RADIUS_M, 1);
+    }
+    for (const tgt of aliveTargets) {
+      writeItem(tgt.position, [0, 0, 0], preset.ambientTempK + 80, ULG_PHASE_CODES.CRYSTAL, TARGET_RADIUS_M, 2);
+    }
+    for (const proj of projectiles) {
+      writeItem(proj.pos, proj.vel, 2800, ULG_PHASE_CODES.PLASMA, 0.5, 1);
+    }
+    for (const pool of napalmPools) {
+      writeItem(pool.pos, pool.vel, 2100, ULG_PHASE_CODES.LIQUID, pool.radiusM * 0.5, 0);
+    }
+    for (const ej of ejecta) {
+      writeItem(ej.pos, ej.vel, ej.tempK, ej.phase, ej.radius, 0);
+    }
+
+    if (cursor === 0) {
+      writeItem([0, 4, 0], [0, 0, 0], preset.ambientTempK, ULG_PHASE_CODES.SOLID, 0.5, 1);
+    }
+
+    const descriptor = createViewFrameDescriptor({
+      particleCount: cursor,
+      positions: positions.subarray(0, cursor * 3),
+      velocities: velocities.subarray(0, cursor * 3),
+      temperatures: temperatures.subarray(0, cursor),
+      phases: phases.subarray(0, cursor),
+      radii: radii.subarray(0, cursor),
+      pressures: pressures.subarray(0, cursor),
+      densities: densities.subarray(0, cursor),
+      materialIds: materialIds.subarray(0, cursor),
+      opticalDescriptors,
+      camera: camera || {
+        position: [0, 35, 65],
+        target: [0, 0, 0],
+        up: [0, 1, 0],
+        fovYDeg: 62,
+        near: 0.1,
+        far: 1000,
+      },
+      bounds: { min: [-90, -50, -90], max: [90, 90, 90] },
+      timeS: simTimeS,
+      dtS: 1 / 60,
+      metadata: {
+        sourceApp: "go-ballistic-ulg2",
+        planetId: activePlanetId,
+        topology,
+        materialSymbol: material.symbol || preset.materialSymbol,
+        abiVersion: ULG_ABI_VERSION,
+        abiFingerprint: ULG_ABI_FINGERPRINT,
+        dbspEpoch,
+      },
+    });
+    const validation = validateViewFrameDescriptor(descriptor);
+    return { descriptor, validation };
+  }
+
+  function reset({
+    planetId: nextPlanetId = activePlanetId,
+    materialProfile: nextProfile = null,
+    seed: nextSeed = matchSeed,
+    mode: nextMode = gameMode,
+    roomId: nextRoomId = currentRoomId,
+    targetCount: nextTargetCount = targetCount,
+  } = {}) {
+    activePlanetId = PLANET_PRESETS[nextPlanetId] ? nextPlanetId : "metro-city";
+    preset = getPlanetPreset(activePlanetId);
+    topology = preset.topology || "sphere";
+    if (nextProfile?.material) {
+      material = nextProfile.material;
+    }
+    matchSeed = (Number(nextSeed) >>> 0) || 20261222;
+    gameMode = nextMode;
+    currentRoomId = String(nextRoomId || "local");
+
+    craters.length = 0;
+    craterIds.clear();
+    projectiles.length = 0;
+    ejecta.length = 0;
+    napalmPools.length = 0;
+    laserBeams.length = 0;
+    activeSectorZSet = zsetEmpty();
+    lastSectorDelta = zsetEmpty();
+    dbspEpoch = 0;
+    simTimeS = 0;
+    tickCount = 0;
+    terrainVersion += 1;
+
+    continuumOp = createContinuumOperator({
+      scenario: `go-ballistic:${activePlanetId}`,
+      engine: "eshkol-sse1",
+      particles: 32,
+      material,
+      conservationTol: 1e-3,
+    });
+    lastReceipt = continuumOp.getReceipt();
+
+    rollWind(matchSeed ^ 0x7711dd);
+    generateBuildings(matchSeed);
+    if (gameMode === "solo" || gameMode === "coop") {
+      generateTargets(nextTargetCount, matchSeed);
+    } else {
+      targets.length = 0;
+    }
+    generateFuelPods(gameMode === "pvp" ? 5 : 3, matchSeed);
+  }
+
+  function getTelemetry() {
+    let peakTempK = preset.ambientTempK;
+    for (let i = 0; i < craters.length; i += 1) {
+      const t = preset.ambientTempK + (craters[i].tempK - preset.ambientTempK) * craters[i].thermalDecay;
+      if (t > peakTempK) peakTempK = t;
+    }
+    return {
+      schema: ULG_OBLITERATE_SCHEMA,
+      abiVersion: ULG_ABI_VERSION,
+      abiFingerprint: ULG_ABI_FINGERPRINT,
+      planetId: activePlanetId,
+      planetName: preset.name,
+      topology,
+      biome: preset.biome,
+      materialSymbol: material.symbol || preset.materialSymbol,
+      gravityMS2: getSurfaceGravity(),
+      windVec: [...windVec],
+      windSpeedMS: Math.hypot(windVec[0], windVec[2]),
+      windHeadingDeg: ((Math.atan2(windVec[0], -windVec[2]) * 180) / Math.PI + 360) % 360,
+      ambientTempK: preset.ambientTempK,
+      peakCraterTempK: Math.round(peakTempK),
+      craterCount: craters.length,
+      intactBuildings: buildings.filter((b) => b.intactFloors > 0).length,
+      totalBuildings: buildings.length,
+      projectileCount: projectiles.length,
+      napalmCount: napalmPools.length,
+      ejectaCount: ejecta.length,
+      aliveTargetCount: targets.filter((t) => t.alive).length,
+      dbspEpoch,
+      activeHotSectors: zsetSize(activeSectorZSet),
+      activeSectorKeys: zsetEntries(activeSectorZSet).map(([, row]) => row.sectorId),
+      lastSectorDeltaSize: zsetSize(lastSectorDelta),
+      receipt: lastReceipt,
+      terrainVersion,
+      buildingVersion,
+    };
+  }
+
+  // Initial setup
+  rollWind(matchSeed ^ 0x7711dd);
+  generateBuildings(matchSeed);
+  if (gameMode === "solo" || gameMode === "coop") {
+    generateTargets(targetCount, matchSeed);
+  }
+  generateFuelPods(gameMode === "pvp" ? 5 : 3, matchSeed);
+
+  return {
+    getPlanetId: () => activePlanetId,
+    getTopology: () => topology,
+    getPreset: () => preset,
+    getMaterial: () => material,
+    getSurfaceGravity,
+    getWind: () => [...windVec],
+    setWind,
+    rollWind,
+    getCraters: () => craters,
+    getBuildings: () => buildings,
+    getProjectiles: () => projectiles,
+    getNapalmPools: () => napalmPools,
+    getLaserBeams: () => laserBeams,
+    getEjecta: () => ejecta,
+    getTargets: () => targets,
+    getFuelPods: () => fuelPods,
+    getTerrainVersion: () => terrainVersion,
+    getBuildingVersion: () => buildingVersion,
+    sampleSurfaceAtDirection,
+    sampleTerrainAtXZ,
+    projectToSurface,
+    getSpawnForSlot,
+    applyCraterStamp,
+    applyBuildingStateList,
+    damageBuildingsAt,
+    spawnProjectile,
+    fireLaserBeam,
+    destroyTargetById,
+    evaluateBlastDamage,
+    step,
+    reset,
+    buildReadOnlyViewFrame,
+    getTelemetry,
+    exportCraterLedger: () =>
+      craters.map((c) => ({
+        id: c.id,
+        dir: [...c.dir],
+        worldPos: [...c.worldPos],
+        isDirtAdd: Boolean(c.isDirtAdd),
+        weaponId: c.weaponId,
+        shooterId: c.shooterId,
+        radiusM: c.radiusM,
+        depthM: c.depthM,
+        rimM: c.rimM,
+        tempK: c.tempK,
+        melt: c.melt,
+        char: c.char,
+        createdAtS: c.createdAtS,
+      })),
+    exportBuildingStates: () =>
+      buildings.map((b) => ({ id: b.id, intactFloors: b.intactFloors })),
+  };
+}

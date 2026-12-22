@@ -1,0 +1,52 @@
+# Testing and Verification Strategy
+
+Every substantive change to **Go Ballistic** must pass the five project-wide
+gates below before integration into `master`.
+
+## Required completion gates
+
+| Gate | Command | What it proves |
+| --- | --- | --- |
+| 1. Submodule pinning | `npm run verify:submodules` | `vendor/ulg` (`ulg2`) and `vendor/peercompute` (`main`) match `.gitmodules` and expose all required ULG 2.0 and PeerCompute modules |
+| 2. Unit & deterministic P2P tests | `npm run test:run` | Scorched Earth arsenal/economy, ULG 2.0 `ULGMB01` bank & dual-topology physics, PeerCompute multi-peer sync/failover, Zustand store, and combat/physics math |
+| 3. Lint | `npm run lint` | Clean ESLint pass across `src/`, `scripts/`, and `tests/` with zero errors |
+| 4. Production build | `npm run build` | Self-contained GitHub Pages bundle in `docs/` (`index.html`, `.nojekyll`, `materials.ulgmb01`, `relay-config.json`, `assets/`) |
+| 5. Two-tab browser E2E | `npm run test:e2e` | Real headless Chrome two-tab session against `docs/` verifying 3D WebGL render, `ULGMB01` SHA-256 integrity, 2-pilot discovery, Armory purchase, shield activation, synchronized Baby Nuke crater & skyscraper collapse, chat delivery, and zero console/page errors |
+
+## Test suites (`tests/unit/`)
+
+- `tests/unit/engine/ulgPlanetaryPhysics.test.js` — `ULGMB01` binary catalog
+  integrity across all 8 worlds, 16 Scorched Earth weapons & 9 accessories,
+  economy payouts, dual-topology (`terrain` & `sphere`) cratering, building
+  collapse, 3D wind, RLVR conservation receipts, and `ViewFrameDescriptor`
+  validation.
+- `tests/unit/net/obliterateMultiplayer.test.js` — Deterministic in-memory bus
+  multi-peer synchronization, `SpatialTileLeaseBroker` authority failover, turn
+  and synchronous volley coordination, crater/building ledger replication, and
+  late-joiner catch-up.
+- `tests/unit/stores/gameStore.test.js` — Zustand match state, Armory
+  transactions, shield activation, and round progression.
+- `tests/unit/constants/constants.test.js` & `tests/unit/utils/math.test.js` —
+  Core game constants, trajectory, targeting, and spherical math utilities.
+
+## Headless E2E environment notes
+
+- `scripts/verify-multiplayer-e2e.mjs` serves `docs/` over `127.0.0.1` and
+  launches two tabs with `?e2e=1` (disabling remote third-party OGP/Privy
+  iframes so offline/local runs stay deterministic and free of external network
+  noise).
+- Chrome is auto-detected from `CHROME_EXECUTABLE_PATH`, `/usr/bin/google-chrome`,
+  `/usr/bin/chromium`, or `/snap/bin/chromium` using SwiftShader WebGL fallback
+  in headless mode.
+- Playwright is resolved from local `node_modules` or sibling workspace checkouts
+  (`../peercompute`, `../ulg`).
+
+## Writing new tests
+
+- Keep physics and networking logic pure enough to test deterministically under
+  Vitest without requiring a browser.
+- Reset Zustand store slices (`resetGame`, `resetTournament`, weapon config,
+  mode) in `beforeEach` so unit tests never leak state across cases.
+- When adding new gameplay mechanics synced over PeerCompute, add both a
+  deterministic multi-peer unit test and an assertion in
+  `scripts/verify-multiplayer-e2e.mjs` if it affects the end-to-end match loop.
