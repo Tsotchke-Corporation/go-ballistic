@@ -70,3 +70,9 @@ replaced by the production build. The bulk of the source line removals
 replace duplicate motion and UI logic. Retain the full change-guard finding
 and check the committed snapshot with the strict oracle before merging.
 Treat the input improvements as a separate change.
+
+On 33688fb the five project receipts passed on clean source. Static architecture
+matches alone could not demonstrate behavior. Kept all seven original source
+rules as a separately required ICC execution check and paired their IDs with
+the corresponding runtime suites. The oracle still requires the model verdict
+and each exact clean test receipt.

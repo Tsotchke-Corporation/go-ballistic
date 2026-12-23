@@ -1,0 +1,64 @@
+version: 1
+repo: go-ballistic
+name: go-ballistic-ulg-source
+components:
+  - id: arena
+    role: presentation
+    modules: ["src/renderer/*.js", "src/App.jsx"]
+    entry_points: [{path: src/renderer/ObliterateArenaScene.js, symbol: createObliterateArena}]
+  - id: physics
+    role: simulation
+    modules: ["src/engine/*.js"]
+    entry_points: [{path: src/engine/ulgPlanetaryPhysics.js, symbol: createUlgPlanetaryEngine}]
+  - id: multiplayer
+    role: replication
+    modules: ["src/net/*.js"]
+    entry_points: [{path: src/net/ObliterateMultiplayer.js, symbol: createObliterateMultiplayer}]
+dataflows:
+  - id: world-to-arena
+    producer: physics
+    consumer: arena
+    key_space: {kind: frame, identifier: frameIndex}
+  - id: combat-events
+    producer: arena
+    consumer: multiplayer
+    key_space: {kind: projectile, identifier: projectileId}
+invariants:
+  - id: orbital-integrator
+    kind: dependency-presence
+    severity: critical
+    arming: {path: src/engine/ulgPlanetaryPhysics.js, pattern: advanceShell}
+    dependency: {constructor: stepNBodyInterleavedReference, paths: [src/engine/ulgMotion.js]}
+  - id: shared-flight-law
+    kind: authority
+    severity: critical
+    incident: "Separate preview integration diverged from wind, guidance and launch offsets."
+    config: {name: predictTrajectory}
+    decision: {path: src/renderer/ObliterateArenaScene.js}
+    forbidden_override: {pattern: 'computeMuzzleSpeedMS|invR3|localFallVelY'}
+  - id: tank-motion
+    kind: dependency-presence
+    severity: high
+    arming: {path: src/renderer/ObliterateArenaScene.js, pattern: updateLocalTank}
+    dependency: {constructor: stepTank, paths: [src/renderer/ObliterateArenaScene.js]}
+  - id: continuum-shock
+    kind: dependency-presence
+    severity: high
+    arming: {path: src/engine/ulgPlanetaryPhysics.js, pattern: solveUlgExplosionMechanics}
+    dependency: {constructor: evaluateMieGruneisenImpactShock, paths: [src/engine/ulgMpmBlastEngine.js]}
+  - id: validated-particle-stream
+    kind: dependency-presence
+    severity: critical
+    arming: {path: src/renderer/ObliterateArenaScene.js, pattern: getInternalViewSnapshots}
+    dependency: {constructor: validateViewFrameDescriptor, paths: [src/engine/ulgPlanetaryPhysics.js]}
+  - id: authenticated-materials
+    kind: authority
+    severity: critical
+    config: {name: verifyIntegrity}
+    decision: {path: src/engine/ulgMaterialCatalog.js}
+    forbidden_override: {pattern: 'verifyIntegrity:\s*false'}
+  - id: arena-to-network
+    kind: dependency-presence
+    severity: high
+    arming: {path: src/renderer/ObliterateArenaScene.js, pattern: broadcastShot}
+    dependency: {constructor: createObliterateMultiplayer, paths: [src/renderer/ObliterateArenaScene.js]}

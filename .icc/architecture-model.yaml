@@ -23,42 +23,42 @@ dataflows:
     producer: arena
     consumer: multiplayer
     key_space: {kind: projectile, identifier: projectileId}
+# Source dependencies and authority rules are enforced separately by
+# architecture-source.yaml and the required gb-structure execution receipt.
+# The completion oracle also requires exact clean receipts for both suites.
 invariants:
   - id: orbital-integrator
-    kind: dependency-presence
+    kind: exercise
     severity: critical
-    arming: {path: src/engine/ulgPlanetaryPhysics.js, pattern: advanceShell}
-    dependency: {constructor: stepNBodyInterleavedReference, paths: [src/engine/ulgMotion.js]}
+    capability: Compare shell and tank steps with the ULG reference
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
   - id: shared-flight-law
-    kind: authority
+    kind: exercise
     severity: critical
-    incident: "Separate preview integration diverged from wind, guidance and launch offsets."
-    config: {name: predictTrajectory}
-    decision: {path: src/renderer/ObliterateArenaScene.js}
-    forbidden_override: {pattern: 'computeMuzzleSpeedMS|invR3|localFallVelY'}
+    capability: Compare the sight with live flight and laser contact
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
   - id: tank-motion
-    kind: dependency-presence
+    kind: exercise
     severity: high
-    arming: {path: src/renderer/ObliterateArenaScene.js, pattern: updateLocalTank}
-    dependency: {constructor: stepTank, paths: [src/renderer/ObliterateArenaScene.js]}
+    capability: Exercise tank knockback, landing and parachute consumption
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
   - id: continuum-shock
-    kind: dependency-presence
+    kind: exercise
     severity: high
-    arming: {path: src/engine/ulgPlanetaryPhysics.js, pattern: solveUlgExplosionMechanics}
-    dependency: {constructor: evaluateMieGruneisenImpactShock, paths: [src/engine/ulgMpmBlastEngine.js]}
+    capability: Exercise the Hugoniot and pressure solve
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
   - id: validated-particle-stream
-    kind: dependency-presence
+    kind: exercise
     severity: critical
-    arming: {path: src/renderer/ObliterateArenaScene.js, pattern: getInternalViewSnapshots}
-    dependency: {constructor: validateViewFrameDescriptor, paths: [src/engine/ulgPlanetaryPhysics.js]}
+    capability: Render synchronized MPM impact frames in Chrome
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-browser$"}
   - id: authenticated-materials
-    kind: authority
+    kind: exercise
     severity: critical
-    config: {name: verifyIntegrity}
-    decision: {path: src/engine/ulgMaterialCatalog.js}
-    forbidden_override: {pattern: 'verifyIntegrity:\s*false'}
+    capability: Verify the ULGMB01 bank for all eight worlds
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
   - id: arena-to-network
-    kind: dependency-presence
+    kind: exercise
     severity: high
-    arming: {path: src/renderer/ObliterateArenaScene.js, pattern: broadcastShot}
-    dependency: {constructor: createObliterateMultiplayer, paths: [src/renderer/ObliterateArenaScene.js]}
+    capability: Exercise two-tab shots, craters and chat
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-browser$"}

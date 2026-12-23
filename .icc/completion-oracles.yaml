@@ -38,3 +38,7 @@ oracles:
         id: browser
         event_names: [gb-browser]
         label: Exercise the built arena, material bank, ULG impact and two-tab synchronization
+      - <<: *project_check
+        id: source-constraints
+        event_names: [gb-structure]
+        label: Check all seven source dependencies and authority rules without drift

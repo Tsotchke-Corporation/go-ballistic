@@ -71,3 +71,11 @@ dependencies. Run `architecture-verify` with `--emit-trace`. For the
 the five commands above to `gb-submodules`, `gb-unit`, `gb-lint`, `gb-build`
 and `gb-browser` in that order. A dirty checkout provides development
 feedback. Release evidence requires a matching clean source revision.
+
+For the additional `gb-structure` receipt, run `node scripts/verify-architecture.mjs`
+with the ICC CLI on PATH or set `ICC_BIN` to its absolute path. This checks
+the seven original source constraints in `.icc/architecture-source.yaml` and
+rejects missing checks, drift and uncheckable results. Run the behavioral
+model with `--emit-trace` **after** the test receipts. Its exercise checks
+cover the same seven boundaries through unit and headless browser tests.
+The strict completion oracle requires both evidence sources.
