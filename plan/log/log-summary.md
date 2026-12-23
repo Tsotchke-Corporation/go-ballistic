@@ -4,6 +4,16 @@ Concise reverse-chronological record of durable progress, architectural
 decisions, and pivots for **Go Ballistic**. Detailed per-branch histories live
 under `plan/log/detail/`.
 
+## 2026-12-22 — Orbital graphics and ULG motion (`feature/orbital-art`)
+
+- Replaced the splash with the illustrated menu, updated the combat HUD
+  and added terrain, sea and sky detail across eight worlds.
+- Unified the aiming preview and live flight. Tanks, shells, sliding
+  weapons and debris now use the pinned ULG N-body step.
+- Registered the game with ICC and added a model and completion oracle.
+  The [branch log](detail/feature--orbital-art.md) records the five local
+  checks and pending ICC change review.
+
 ## 2026-12-22 — Full ULG 2.0 first-principles physics, explosions, fracture, materials & ViewFrame rebuild (`feature/full-ulg2-physics-rebuild`)
 
 - Rebuilt all explosion, crater, shockwave, laser-matter ablation, building

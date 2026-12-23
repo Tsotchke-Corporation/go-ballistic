@@ -23,6 +23,7 @@ const checks = [
       "ulg-core/operators/mpmFullSf64Gpu.js",
       "ulg-view/renderContract.js",
       "src/runtime/astrophysics/surfaceCraterTileStore.js",
+      "src/runtime/simulationModuleRegistry.js",
     ],
   },
   {

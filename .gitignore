@@ -24,3 +24,5 @@ node_modules
 
 #docs
 dev/*
+# ICC runtime evidence belongs outside version control
+.icc/runtime-traces-oracle-view/

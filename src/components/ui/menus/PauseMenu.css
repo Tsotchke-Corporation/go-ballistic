@@ -6,11 +6,12 @@
 }
 
 .pause-title {
-  font-size: clamp(28px, 5vw, 42px);
-  color: #ffff00;
-  margin: 0 0 clamp(20px, 4vh, 40px) 0;
-  text-shadow: 0 0 clamp(10px, 2vw, 20px) #ffff00;
-  letter-spacing: clamp(2px, 0.5vw, 4px);
+  margin: 0 0 12px;
+  color: #fff;
+  font: 800 clamp(28px, 4vw, 40px)/1 var(--display);
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  transform: skewX(-8deg);
 }
 
 .pause-buttons {

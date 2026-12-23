@@ -1,0 +1,5 @@
+required: true
+agents: [codex, claude-code, generic]
+ttl_seconds: 14400
+required_commands: [status, source-drift, architecture-summary, pack-symbols, task]
+intents: [edit, write, commit]

@@ -4,9 +4,9 @@
   left: 0;
   width: 100vw;
   height: 100vh;
-  background: rgba(0, 0, 0, 0.85);
+  background: var(--backdrop);
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   z-index: 10000;
   backdrop-filter: blur(5px);
@@ -14,9 +14,12 @@
   pointer-events: all;
 }
 
+.arena-root .modal-overlay { background: #040a17b8; }
 .modal-content {
-  background: linear-gradient(135deg, rgba(0, 0, 0, 0.95), rgba(20, 20, 20, 0.95));
-  border: clamp(2px, 0.3vw, 3px) solid rgba(255, 255, 255, 0.3);
+  box-sizing: border-box;
+  background: var(--slate);
+  border: 1px solid var(--edge);
+  border-top: 3px solid var(--flame);
   border-radius: clamp(10px, 1.5vw, 15px);
   padding: clamp(20px, 3vw, 30px);
   max-width: 90vw;
@@ -92,4 +95,8 @@
 
 .modal-content::-webkit-scrollbar-thumb:hover {
   background: rgba(0, 255, 0, 0.7);
+}
+@media (max-width: 600px) {
+  .modal-content { padding: 12px; }
+  .modal-content > div { min-width: 0; padding: 8px; }
 }

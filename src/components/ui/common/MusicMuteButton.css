@@ -3,7 +3,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-radius: 999px;
+  border-radius: 5px;
   border: 1px solid rgba(125, 211, 252, 0.45);
   background: rgba(15, 23, 42, 0.88);
   color: #e0f2fe;
@@ -38,10 +38,10 @@
 
 .music-mute-floating {
   position: fixed;
-  top: 16px;
-  right: 16px;
+  top: max(env(safe-area-inset-top), 24px);
+  right: max(env(safe-area-inset-right), 3vw);
   z-index: 1200;
-  padding: 7px 14px;
+  padding: 10px 14px;
   font-size: 12px;
   backdrop-filter: blur(8px);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);

@@ -29,6 +29,8 @@ const MIME_TYPES = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
   ".wasm": "application/wasm",
   ".ulgmb01": "application/octet-stream",
 };
@@ -202,6 +204,7 @@ async function run() {
     }
 
     const spherePage = await context.newPage();
+    await spherePage.setViewportSize({ width: 390, height: 844 });
     spherePage.on("pageerror", (err) => pageErrors.push(`sphere pageerror: ${err.message}`));
     await spherePage.goto(`${baseUrl}?room=SPHERE-CHECK&planet=obsidian-iron&mode=solo&e2e=1`, {
       waitUntil: "domcontentloaded",
@@ -220,6 +223,32 @@ async function run() {
         throw new Error(`Spherical building misaligned or broken at spawn: ${JSON.stringify(b)}`);
       }
     }
+    // Check a loaded, shielded phone layout before leaving the arena.
+    await spherePage.evaluate(() => window.__goBallisticDebug.activateShield("energy-shield"));
+    await spherePage.locator(".hud-bar-group:nth-child(3)").waitFor({ timeout: 5000 });
+    await spherePage.evaluate(async () => {
+      await document.fonts.ready;
+      const panels = [".hud-top-left", ".hud-top-right", ".hud-status-strip",
+        ".hud-bottom-left", ".hud-bottom-right", ".hud-weapon-dock"];
+      const boxes = panels.map((selector) => document.querySelector(selector).getBoundingClientRect());
+      boxes.forEach((a, index) => {
+        if (!a.width || !a.height || a.left < 0 || a.top < 0 ||
+            a.right > innerWidth || a.bottom > innerHeight) {
+          throw new Error(`Phone panel outside viewport: ${panels[index]}`);
+        }
+        for (let j = 0; j < index; j++) {
+          const b = boxes[j];
+          if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) {
+            throw new Error(`Phone panels overlap: ${panels[index]} and ${panels[j]}`);
+          }
+        }
+      });
+    });
+    await spherePage.getByRole("button", { name: "Pause", exact: true }).click();
+    await spherePage.getByRole("button", { name: "Main Menu" }).click();
+    await spherePage.locator(".menu-title img").evaluate((logo) => logo.decode());
+    await spherePage.getByRole("button", { name: /Multiplayer War/i }).click();
+    await spherePage.locator(".mp-lobby-card").waitFor({ state: "visible" });
     await spherePage.close();
 
     // 3. Buy a Baby Nuke in economy, activate Energy Shield, and fire into Neo-Metropolis!

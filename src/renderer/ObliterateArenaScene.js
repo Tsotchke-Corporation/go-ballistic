@@ -13,6 +13,7 @@
  *    and Cinematic Follow-Cam with Impact Shake!)
  */
 
+import { PHYSICS_DT } from "../engine/ulgMotion.js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
 import { TrackballControls } from "three/examples/jsm/Addons.js";
@@ -35,7 +36,6 @@ import {
   TERRAIN_HALF_SPAN_M,
   applyDamageWithShield,
   computeLaunchDirection,
-  computeMuzzleSpeedMS,
   createUlgPlanetaryEngine,
 } from "../engine/ulgPlanetaryPhysics.js";
 import {
@@ -63,8 +63,9 @@ import {
   createBiomeSurfaceTexture,
   createDestructibleBuildingVisual,
   createFresnelAtmosphereMesh,
-  createGradientSkyDome,
 } from "./proceduralVisuals.js";
+
+import { createNoiseField, createOrbitalSky, createSea, shadeCrust } from "./orbitalMaterials.js";
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -165,6 +166,7 @@ export function createObliterateArena({
   let lastFrameMs = performance.now();
   let lastShotTimeMs = 0;
   let lastAppliedTerrainVersion = -1;
+  let lastSurfaceUpdate = 0;
   let lastAppliedBuildingVersion = -1;
   let lastTelemetryPushMs = 0;
   let lastViewFrameValid = true;
@@ -181,10 +183,9 @@ export function createObliterateArena({
   let activeTurnId = null;
   let botActAtMs = 0;
 
-  // Falling / Parachute vertical velocity tracking for local tank
-  let localFallVelY = 0;
-  let localFallStartY = 0;
-  let localAirborne = false;
+  let localTank = null;
+  let accumulatedTime = 0;
+  let stepRes = null;
 
   // Camera shake & dynamic explosion flash light
   let shakeIntensity = 0;
@@ -250,14 +251,14 @@ export function createObliterateArena({
   const width = Math.max(320, container.clientWidth || window.innerWidth || 800);
   const height = Math.max(240, container.clientHeight || window.innerHeight || 600);
 
-  const SPHERE_CAMERA_DIST = 64;
+  const defaultDistance = () => Math.max(64, 59 / camera.aspect);
 
   const camera = new THREE.PerspectiveCamera(60, width / height, 0.2, 600);
   if (topology === "terrain") {
     camera.position.set(0, 38, 62);
     camera.lookAt(0, 4, 0);
   } else {
-    camera.position.set(0, 14, SPHERE_CAMERA_DIST);
+    camera.position.set(0, 14, defaultDistance());
     camera.lookAt(0, 0, 0);
   }
 
@@ -288,9 +289,9 @@ export function createObliterateArena({
     composer.addPass(new RenderPass(scene, camera));
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(160, Math.floor(width / 2)), Math.max(120, Math.floor(height / 2))),
-      0.55, // strength: crisp neon glow on lasers, explosions, shields, skyscrapers
+      0.33, // strength: crisp neon glow on lasers, explosions, shields, skyscrapers
       0.42, // radius
-      0.72, // threshold
+      0.92, // threshold
     );
     composer.addPass(bloomPass);
   }
@@ -311,49 +312,28 @@ export function createObliterateArena({
     controls.enableDamping = true;
     controls.noPan = true;
     controls.minDistance = 30;
-    controls.maxDistance = 120;
+    controls.maxDistance = Math.max(120, defaultDistance() * 1.15);
     controls.rotateSpeed = 1.65;
   }
 
-  // Sky Dome & Starfield
-  const skyDome = createGradientSkyDome(
-    preset0.skyZenithHex || preset0.skyColorHex,
-    preset0.skyHorizonHex || preset0.skyColorHex,
-  );
-  scene.add(skyDome);
-
-  const starPositions = new Float32Array(560 * 3);
-  for (let i = 0; i < 560; i += 1) {
-    const r = 135 + Math.random() * 90;
-    const th = Math.random() * Math.PI * 2;
-    const ph = Math.acos(2 * Math.random() - 1);
-    starPositions[i * 3 + 0] = r * Math.sin(ph) * Math.cos(th);
-    starPositions[i * 3 + 1] = Math.abs(r * Math.cos(ph)) * (topology === "terrain" ? 1 : Math.sign(Math.cos(ph)));
-    starPositions[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
-  }
-  const starGeo = new THREE.BufferGeometry();
-  starGeo.setAttribute("position", new THREE.BufferAttribute(starPositions, 3));
-  const starMat = new THREE.PointsMaterial({
-    color: preset0.starTintHex || 0xffffff,
-    size: 1.25,
-    sizeAttenuation: true,
-    transparent: true,
-    opacity: preset0.biome === "alpine" ? 0.35 : 0.9,
-  });
-  scene.add(new THREE.Points(starGeo, starMat));
+  const noise = createNoiseField();
+  const sky = createOrbitalSky(renderer, preset0, noise, physics.getSpawnForSlot(0, 8).normal);
+  scene.background = sky.texture;
 
   // Rich Three-Point + Ambient + Hemisphere + Dynamic Blast Flash Lighting
-  const ambientLight = new THREE.AmbientLight(0x9ab4dc, 0.45);
+  const ambientLight = new THREE.AmbientLight(0xacc9ff, 0.60);
   scene.add(ambientLight);
+  const fillLight = new THREE.DirectionalLight(0xd0e6ff, 1.45);
+  scene.add(fillLight);
 
   const hemiLight = new THREE.HemisphereLight(
     preset0.atmosphereHex || 0x8ec5ff,
     preset0.baseColorHex || 0x263244,
-    1.15,
+    0.94,
   );
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfff6e5, 2.6);
+  const sunLight = new THREE.DirectionalLight(0xffeed0, 3.2);
   sunLight.position.set(42, 56, 36);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(1024, 1024);
@@ -367,7 +347,7 @@ export function createObliterateArena({
   sunLight.shadow.bias = -0.0005;
   scene.add(sunLight);
 
-  const rimLight = new THREE.DirectionalLight(preset0.atmosphereHex || 0x38bdf8, 1.0);
+  const rimLight = new THREE.DirectionalLight(preset0.atmosphereHex || 0x38bdf8, 2.6);
   rimLight.position.set(-45, 20, -40);
   scene.add(rimLight);
 
@@ -424,7 +404,8 @@ export function createObliterateArena({
     seaMesh.receiveShadow = true;
     scene.add(seaMesh);
   } else {
-    worldGeo = new THREE.IcosahedronGeometry(PLANET_RADIUS_M, 7);
+    shadeCrust(worldMat, preset0, noise);
+    worldGeo = new THREE.SphereGeometry(PLANET_RADIUS_M, 128, 80);
     const vCount = worldGeo.attributes.position.count;
     sphereUnitNormals = new Float32Array(vCount * 3);
     const posAttr = worldGeo.attributes.position;
@@ -445,19 +426,7 @@ export function createObliterateArena({
 
     // Concentric spherical ocean / molten-slag sea shell wrapping 360° around the tiny planet!
     if (Number.isFinite(preset0.seaRadius)) {
-      const isLavaSea = Boolean(preset0.isLavaSea) || preset0.biome === "foundry" || preset0.biome === "volcanic";
-      const seaGeo = new THREE.SphereGeometry(preset0.seaRadius, 48, 36);
-      const seaMat = new THREE.MeshStandardMaterial({
-        color: preset0.seaColorHex || 0x0c3c66,
-        emissive: preset0.seaEmissiveHex || 0x072442,
-        emissiveIntensity: isLavaSea ? 1.45 : 0.45,
-        roughness: isLavaSea ? 0.34 : 0.16,
-        metalness: isLavaSea ? 0.18 : 0.62,
-        transparent: !isLavaSea,
-        opacity: isLavaSea ? 1.0 : 0.84,
-      });
-      seaMesh = new THREE.Mesh(seaGeo, seaMat);
-      seaMesh.receiveShadow = true;
+      seaMesh = createSea(preset0, noise);
       scene.add(seaMesh);
     }
 
@@ -468,31 +437,8 @@ export function createObliterateArena({
     scene.add(atmoMesh);
   }
 
-  // 3D Wind Stream Ribbons drifting across the sky!
-  const windRibbonCount = 26;
-  const windRibbons = [];
-  const windMat = new THREE.LineBasicMaterial({
-    color: preset0.accentColorHex || 0x93c5fd,
-    transparent: true,
-    opacity: 0.35,
-  });
-  for (let i = 0; i < windRibbonCount; i += 1) {
-    const g = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(3, 0, 0),
-    ]);
-    const line = new THREE.Line(g, windMat);
-    line.position.set(
-      (Math.random() - 0.5) * 85,
-      topology === "terrain" ? 6 + Math.random() * 24 : (Math.random() - 0.5) * 56,
-      (Math.random() - 0.5) * 85,
-    );
-    scene.add(line);
-    windRibbons.push({ line, geo: g, speedScale: 0.7 + Math.random() * 0.6 });
-  }
-
   // Local articulated tank
-  const localVisual = createArticulatedTankVisual(initialColorHex, initialCallsign, true);
+  const localVisual = createArticulatedTankVisual(initialColorHex, initialCallsign, false);
   const localPos = new THREE.Vector3(0, topology === "terrain" ? 10 : 0, topology === "terrain" ? 0 : PLANET_RADIUS_M + TANK_RADIUS_M);
   localVisual.group.position.copy(localPos);
   scene.add(localVisual.group);
@@ -510,7 +456,32 @@ export function createObliterateArena({
     opacity: 0.85,
   });
   const aimArcLine = new THREE.Line(aimArcGeo, aimArcMat);
+  aimArcLine.frustumCulled = false;
   scene.add(aimArcLine);
+  const aimDots = new THREE.Points(aimArcGeo, new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { tint: { value: aimArcMat.color } },
+    vertexShader: `
+      void main() {
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+        gl_PointSize = gl_VertexID % 3 == 0 ? 5. : 0.;
+      }`,
+    fragmentShader: `
+      uniform vec3 tint;
+      void main() {
+        float r = length(gl_PointCoord - .5);
+        gl_FragColor = vec4(mix(tint * 1.7, vec3(.01), smoothstep(.22,.34,r)), 1.-smoothstep(.34,.5,r));
+      }`,
+  }));
+  aimDots.frustumCulled = false;
+  scene.add(aimDots);
+  const landingMarker = new THREE.Mesh(
+    new THREE.RingGeometry(0.68, 0.82, 32),
+    new THREE.MeshBasicMaterial({ color: 0xffb135, side: THREE.DoubleSide }),
+  );
+  landingMarker.visible = false;
+  scene.add(landingMarker);
 
   // Persistent last-shot Tracer Line (classic Scorched Earth Tracer calibration!)
   const lastShotTraceGeo = new THREE.BufferGeometry();
@@ -522,6 +493,7 @@ export function createObliterateArena({
   });
   const lastShotTraceLine = new THREE.Line(lastShotTraceGeo, lastShotTraceMat);
   lastShotTraceLine.visible = false;
+  lastShotTraceLine.frustumCulled = false;
   scene.add(lastShotTraceLine);
 
   // Entity visual registries
@@ -541,6 +513,7 @@ export function createObliterateArena({
   const ejectaInstanced = new THREE.InstancedMesh(ejectaGeo, ejectaMat, MAX_MPM_PARTICLES);
   ejectaInstanced.count = 0;
   ejectaInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  ejectaInstanced.frustumCulled = false;
   scene.add(ejectaInstanced);
 
   const tmpMatrix = new THREE.Matrix4();
@@ -800,10 +773,11 @@ export function createObliterateArena({
     const curPreset = physics.getPreset();
     const crustMat = physics.getMaterial();
     const baseCol = new THREE.Color(curPreset.baseColorHex);
+    if (curPreset.biome === "city") baseCol.multiplyScalar(2.35);
     const rimCol = new THREE.Color(curPreset.rimColorHex);
     const lavaCol = new THREE.Color(curPreset.lavaColorHex);
     const charCol = new THREE.Color(0x0b0d12);
-    const snowCol = new THREE.Color(0xeef6ff);
+    const snowCol = new THREE.Color(0xbcd3e7);
 
     const posAttr = worldGeo.attributes.position;
     const colAttr = worldGeo.attributes.color;
@@ -857,8 +831,8 @@ export function createObliterateArena({
         tmpColor.copy(baseCol);
         if (r < seaR) {
           tmpColor.lerp(deepCol, clamp((seaR - r) / 1.4, 0, 0.72));
-        } else if (curPreset.biome === "alpine" && r > PLANET_RADIUS_M + 1.1) {
-          tmpColor.lerp(snowCol, clamp((r - (PLANET_RADIUS_M + 1.1)) / 1.35, 0, 0.94));
+        } else if (curPreset.biome === "alpine") {
+          tmpColor.lerp(snowCol, clamp((r - (PLANET_RADIUS_M + 1.82)) / 0.95, 0, 0.94));
         } else if (r > PLANET_RADIUS_M + 0.35) {
           tmpColor.lerp(rimCol, clamp((r - (PLANET_RADIUS_M + 0.35)) / 1.6, 0, 0.65));
         }
@@ -881,14 +855,19 @@ export function createObliterateArena({
         } else if (sample.meltFrac > 0.03) {
           tmpColor.lerp(lavaCol, clamp(sample.meltFrac * 1.1, 0, 1.0));
         }
+        if (["ice", "alpine", "lunar"].includes(curPreset.biome)) {
+          tmpColor.multiplyScalar(curPreset.biome === "ice" ? 0.27 : 0.48);
+        }
         colAttr.setXYZ(i, tmpColor.r, tmpColor.g, tmpColor.b);
       }
     }
 
     posAttr.needsUpdate = true;
     colAttr.needsUpdate = true;
+    worldGeo.computeBoundingSphere();
     worldGeo.computeVertexNormals();
     lastAppliedTerrainVersion = physics.getTerrainVersion();
+    lastSurfaceUpdate = performance.now();
 
     syncTargetVisuals();
     syncFuelPodVisuals();
@@ -930,8 +909,8 @@ export function createObliterateArena({
     const spawn = physics.getSpawnForSlot(slotIndex, 8);
     localPos.set(spawn.position[0], spawn.position[1], spawn.position[2]);
     localVisual.group.position.copy(localPos);
-    localFallVelY = 0;
-    localAirborne = false;
+    localTank = { position: [...spawn.position] };
+    localVisual.setParachuteVisible(false);
     orientMeshOnWorld(localVisual.group, localPos, topology, camera, localYaw);
 
     if (topology === "terrain") {
@@ -939,7 +918,7 @@ export function createObliterateArena({
       camera.position.set(localPos.x * 1.45 + 16, localPos.y + 24, localPos.z * 1.45 + 24);
       camera.lookAt(localPos);
     } else {
-      camera.position.copy(localPos.clone().normalize().multiplyScalar(SPHERE_CAMERA_DIST));
+      camera.position.copy(localPos.clone().normalize().multiplyScalar(defaultDistance()));
       camera.lookAt(0, 0, 0);
     }
   }
@@ -1006,6 +985,10 @@ export function createObliterateArena({
             metalness: 0.6,
           });
           mesh = new THREE.Mesh(geo, mat);
+          const frame = new THREE.LineSegments(
+            new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: 0xffdec8 }),
+          );
+          mesh.add(frame);
           mesh.castShadow = true;
           scene.add(mesh);
           targetMeshes.set(t.id, mesh);
@@ -1039,6 +1022,13 @@ export function createObliterateArena({
         });
         mesh = new THREE.Mesh(geo, mat);
         mesh.castShadow = true;
+        const band = new THREE.CylinderGeometry(0.53, 0.53, 0.23, 12);
+        const casing = new THREE.MeshStandardMaterial({ color: 0x163441, metalness: 0.6 });
+        for (const y of [-0.5, 0.5]) {
+          const cap = new THREE.Mesh(band, casing);
+          cap.position.y = y;
+          mesh.add(cap);
+        }
         scene.add(mesh);
         fuelPodMeshes.set(pod.id, mesh);
       }
@@ -1083,54 +1073,29 @@ export function createObliterateArena({
       .normalize();
     localVisual.aimBarrelLocal(localDir);
 
-    // Live wind-compensated ballistic trajectory preview
-    const spec = getWeaponSpec(st.currentWeapon);
-    const isLaser = spec.behavior === "laser";
-    const speedMS = computeMuzzleSpeedMS(cappedVel, physics.getSurfaceGravity(), topology);
-    const wind = physics.getWind();
-    const gSurf = physics.getSurfaceGravity();
-    const GM = gSurf * PLANET_RADIUS_M * PLANET_RADIUS_M;
-
-    const sampleCount = st.tracersActive ? maxArcSamples : 30;
-    let px = localPos.x + launchDir[0] * 1.6;
-    let py = localPos.y + launchDir[1] * 1.6;
-    let pz = localPos.z + launchDir[2] * 1.6;
-    let vx = launchDir[0] * speedMS;
-    let vy = launchDir[1] * speedMS;
-    let vz = launchDir[2] * speedMS;
-    const simDt = isLaser ? 0.05 : 0.055;
-
-    for (let i = 0; i < sampleCount; i += 1) {
-      aimArcPoints[i * 3 + 0] = px;
-      aimArcPoints[i * 3 + 1] = py;
-      aimArcPoints[i * 3 + 2] = pz;
-      if (isLaser) {
-        px += launchDir[0] * 1.5;
-        py += launchDir[1] * 1.5;
-        pz += launchDir[2] * 1.5;
-      } else {
-        vx += wind[0] * 0.28 * simDt;
-        vz += wind[2] * 0.28 * simDt;
-        if (topology === "terrain") {
-          vy -= gSurf * simDt;
-        } else {
-          const r = Math.max(5.0, Math.hypot(px, py, pz));
-          const invR3 = -GM / (r * r * r);
-          vx += px * invR3 * simDt;
-          vy += py * invR3 * simDt;
-          vz += pz * invR3 * simDt;
-        }
-        px += vx * simDt;
-        py += vy * simDt;
-        pz += vz * simDt;
-      }
+    const { points, contact } = physics.predictTrajectory({
+      origin: localPos.toArray(),
+      direction: launchDir,
+      shooterId: multiplayer.selfId,
+      weaponId: st.currentWeapon,
+      velocityPct: cappedVel,
+      homing: st.homingArmed,
+      players: getSimPlayersList(),
+      samples: st.tracersActive ? maxArcSamples : 30,
+    });
+    const isLaser = getWeaponSpec(st.currentWeapon).behavior === "laser";
+    for (let i = 0; i < points.length; i++) aimArcPoints.set(points[i], i * 3);
+    aimArcGeo.setDrawRange(0, points.length);
+    landingMarker.visible = contact && st.alive;
+    if (contact) {
+      landingMarker.position.fromArray(points.at(-1));
+      landingMarker.quaternion.copy(camera.quaternion);
     }
-
-    aimArcGeo.setDrawRange(0, sampleCount);
     aimArcGeo.attributes.position.needsUpdate = true;
     aimArcLine.computeLineDistances();
-    aimArcMat.color.setHex(isLaser ? 0x00ffff : st.homingArmed ? 0xff4081 : 0xffea00);
+    aimArcMat.color.setHex(isLaser ? 0x00ffff : st.homingArmed ? 0xff4081 : 0xffb832);
     aimArcLine.visible = st.alive && st.gameStatus === "playing";
+    aimDots.visible = aimArcLine.visible && !isLaser;
   }
 
   function triggerTalkingTankQuip(peerId, kind = "fire") {
@@ -1160,31 +1125,8 @@ export function createObliterateArena({
     const st = store.getState();
     if (!st.alive || st.gameStatus !== "playing") return;
 
-    // Apply tangential shockwave knockback (flings tanks off cliffs/skyscrapers!)
-    if (Array.isArray(knockback) && (knockback[0] || knockback[1] || knockback[2])) {
-      const kVec = new THREE.Vector3(knockback[0], knockback[1], knockback[2]).multiplyScalar(0.75);
-      if (topology === "terrain") {
-        localPos.x = clamp(localPos.x + kVec.x, -TERRAIN_HALF_SPAN_M * 0.9, TERRAIN_HALF_SPAN_M * 0.9);
-        localPos.z = clamp(localPos.z + kVec.z, -TERRAIN_HALF_SPAN_M * 0.9, TERRAIN_HALF_SPAN_M * 0.9);
-        if (kVec.y > 0.2) {
-          localFallVelY = Math.max(localFallVelY, Math.min(12, kVec.y * 2.5));
-          localAirborne = true;
-          localFallStartY = localPos.y;
-        }
-      } else {
-        const upDir = localPos.clone().normalize();
-        const radialPush = kVec.dot(upDir);
-        const tangentPush = kVec.clone().sub(upDir.clone().multiplyScalar(radialPush));
-        const nextDir = localPos.clone().add(tangentPush).normalize();
-        const curR = localPos.length();
-        localPos.copy(nextDir.multiplyScalar(curR));
-        if (radialPush > 0.25) {
-          localFallVelY = Math.max(localFallVelY, Math.min(11, radialPush * 2.2));
-          localAirborne = true;
-          localFallStartY = curR;
-        }
-      }
-      localVisual.group.position.copy(localPos);
+    if (localTank && Array.isArray(knockback) && knockback.some((value) => value !== 0)) {
+      localTank = physics.applyTankImpulse(localTank, knockback);
     }
 
     const effectiveDamage = initialMode === "solo" && suicide ? st.hp : damage;
@@ -1235,9 +1177,10 @@ export function createObliterateArena({
     }
   }
 
-  function damageBot(botId, rawDamage, attackerId, _weaponId) {
+  function damageBot(botId, rawDamage, attackerId, _weaponId, knockback) {
     const bot = bots.find((b) => b.id === botId);
     if (!bot || !bot.alive) return;
+    if (knockback) bot.motion = physics.applyTankImpulse(bot.motion, knockback);
     const res = applyDamageWithShield(bot, rawDamage);
     bot.shieldHp = res.remainingShield;
     if (bot.shieldHp <= 0) bot.shieldType = "none";
@@ -1306,7 +1249,7 @@ export function createObliterateArena({
           fromRemote: false,
         });
       } else if (hit.id.startsWith("bot-")) {
-        damageBot(hit.id, hit.damage, impact.shooterId, impact.weaponId);
+        damageBot(hit.id, hit.damage, impact.shooterId, impact.weaponId, hit.knockback);
       } else if (isMultiplayer && impact.shooterId === multiplayer.selfId) {
         store.getState().recordRoundDamageDealt(hit.damage);
         const remote = multiplayer.getRemotePeer(hit.id);
@@ -1496,6 +1439,7 @@ export function createObliterateArena({
       basis,
       topology,
     );
+    updateBarrelAndAimArc();
     const homing = st.consumeHeatGuidance();
     st.consumeWeaponAmmo(weapon.id);
     st.incrementShots();
@@ -1503,9 +1447,9 @@ export function createObliterateArena({
 
     // Save last-shot tracer history line
     const posArr = lastShotTraceGeo.attributes.position.array;
-    const copyLen = Math.min(64, aimArcPoints.length / 3);
+    const copyLen = aimArcGeo.drawRange.count;
     for (let i = 0; i < copyLen * 3; i += 1) posArr[i] = aimArcPoints[i];
-    lastShotTraceGeo.setDrawRange(0, st.tracersActive ? 64 : 30);
+    lastShotTraceGeo.setDrawRange(0, copyLen);
     lastShotTraceGeo.attributes.position.needsUpdate = true;
     lastShotTraceLine.visible = st.tracersActive;
 
@@ -1626,6 +1570,7 @@ export function createObliterateArena({
         personality,
         colorHex: color,
         position: [...spawn.position],
+        motion: { position: [...spawn.position] },
         hp: 100,
         shieldType: startShield,
         shieldHp,
@@ -1647,6 +1592,7 @@ export function createObliterateArena({
         if (initialFiringMode === FIRING_MODES.REALTIME && bot.respawnAtMs > 0 && now >= bot.respawnAtMs) {
           const spawn = physics.getSpawnForSlot(Math.floor(Math.random() * 8), 8);
           bot.position = [...spawn.position];
+          bot.motion = { position: bot.position };
           bot.hp = 100;
           bot.alive = true;
           bot.visual.group.visible = true;
@@ -1656,37 +1602,12 @@ export function createObliterateArena({
         continue;
       }
 
-      // Keep bot settled on deformed terrain/rooftops
-      const projected = physics.projectToSurface(bot.position, TANK_RADIUS_M);
-      if (topology === "terrain") {
-        if (bot.position[1] > projected.position[1] + 0.15) {
-          bot.position[1] = Math.max(projected.position[1], bot.position[1] - 12 * dt);
-          bot.visual.setParachuteVisible(true);
-        } else {
-          bot.position[1] = projected.position[1];
-          bot.visual.setParachuteVisible(false);
-        }
-        if (bot.position[1] < (physics.getPreset().seaLevelY ?? -4.2) + 0.3) {
-          damageBot(bot.id, 999, bot.id, "sea");
-          continue;
-        }
-      } else {
-        const curR = Math.hypot(bot.position[0], bot.position[1], bot.position[2]);
-        const targetR = Math.hypot(projected.position[0], projected.position[1], projected.position[2]);
-        if (curR > targetR + 0.18) {
-          const nextR = Math.max(targetR, curR - 11 * dt);
-          const dir = [bot.position[0] / (curR || 1), bot.position[1] / (curR || 1), bot.position[2] / (curR || 1)];
-          bot.position = [dir[0] * nextR, dir[1] * nextR, dir[2] * nextR];
-          bot.visual.setParachuteVisible(true);
-        } else {
-          bot.position = projected.position;
-          bot.visual.setParachuteVisible(false);
-        }
-        const seaR = physics.getPreset().seaRadius;
-        if (Number.isFinite(seaR) && targetR - TANK_RADIUS_M < seaR - 0.38) {
-          damageBot(bot.id, 999, bot.id, "sea");
-          continue;
-        }
+      bot.motion = physics.stepTank(bot.motion, dt, { hasChute: true });
+      bot.position = bot.motion.position;
+      bot.visual.setParachuteVisible(bot.motion.chute);
+      if (bot.motion.drowned) {
+        damageBot(bot.id, 999, bot.id, "sea");
+        continue;
       }
       bot.visual.group.position.set(bot.position[0], bot.position[1], bot.position[2]);
       orientMeshOnWorld(bot.visual.group, bot.visual.group.position, topology, null, bot.movePhase * 0.25);
@@ -1722,185 +1643,45 @@ export function createObliterateArena({
     }
   }
 
-  /**
-   * Local tank movement + Scorched Earth falling physics + Parachute deployment
-   * + Worms-3D sea/lava elimination!
-   */
-  function updateLocalTankPhysics(dt) {
+  function updateLocalTank(dt) {
     const st = store.getState();
-    if (st.gameStatus !== "playing" || !st.alive) return;
-
-    const keys = keysRef.current || {};
+    if (!localTank || st.gameStatus !== "playing" || !st.alive) return;
+    const keys = keysRef.current;
     const basis = computeCameraTangentBasis(localPos, camera, topology);
-    const speed = 7.2 * (physics.getPreset().movementSpeedMultiplier || 1.0) * dt;
     const move = new THREE.Vector3();
-
-    const canDriveNow =
-      initialFiringMode !== FIRING_MODES.TURN_BASED ||
-      !activeTurnId ||
-      activeTurnId === multiplayer.selfId ||
-      getTurnParticipants().length <= 1;
-
-    if (canDriveNow) {
-      if (keys.w) move.add(basis.screenUp.clone().multiplyScalar(speed));
-      if (keys.s) move.add(basis.screenUp.clone().multiplyScalar(-speed));
-      if (keys.a) move.add(basis.screenRight.clone().multiplyScalar(-speed));
-      if (keys.d) move.add(basis.screenRight.clone().multiplyScalar(speed));
+    if (st.canMove() && (initialFiringMode !== FIRING_MODES.TURN_BASED ||
+        !activeTurnId || activeTurnId === multiplayer.selfId || getTurnParticipants().length <= 1)) {
+      if (keys.w) move.add(basis.screenUp);
+      if (keys.s) move.sub(basis.screenUp);
+      if (keys.a) move.sub(basis.screenRight);
+      if (keys.d) move.add(basis.screenRight);
     }
 
-    if (move.lengthSq() > 1e-8 && st.canMove()) {
-      const dist = move.length();
-      st.consumeFuel(dist * 1.15);
-      if (topology === "terrain") {
-        const nx = clamp(localPos.x + move.x, -TERRAIN_HALF_SPAN_M * 0.9, TERRAIN_HALF_SPAN_M * 0.9);
-        const nz = clamp(localPos.z + move.z, -TERRAIN_HALF_SPAN_M * 0.9, TERRAIN_HALF_SPAN_M * 0.9);
-        const nextSurf = physics.sampleTerrainAtXZ(nx, nz, { includeBuildings: true });
-        // Prevent teleporting straight up skyscraper vertical walls!
-        if (nextSurf.surfaceY + TANK_RADIUS_M - localPos.y <= 2.4) {
-          localPos.x = nx;
-          localPos.z = nz;
-          localYaw = Math.atan2(move.x, move.z);
-        }
-      } else {
-        const curR = localPos.length();
-        const nextDir = localPos.clone().add(move).normalize();
-        const nextSurf = physics.sampleSurfaceAtDirection([nextDir.x, nextDir.y, nextDir.z], {
-          includeBuildings: true,
-        });
-        const seaR = physics.getPreset().seaRadius;
-        const stepUp = nextSurf.radius + TANK_RADIUS_M - curR;
-        const hitsDeepSea = Number.isFinite(seaR) && nextSurf.radius < seaR - 0.15;
-        // Prevent climbing straight up vertical skyscraper facades or driving straight into oceans
-        if (stepUp <= 2.4 && !hitsDeepSea) {
-          const targetR = Math.max(curR, nextSurf.radius + TANK_RADIUS_M);
-          localPos.copy(nextDir.multiplyScalar(localAirborne ? curR : Math.min(curR + 2.4, targetR)));
-          const camDist = clamp(camera.position.length(), 36, 95);
-          camera.position.lerp(
-            localPos.clone().normalize().multiplyScalar(camDist),
-            clamp(dt * 3.8, 0.04, 0.22),
-          );
-          camera.lookAt(0, 0, 0);
-        }
+    localTank = physics.stepTank(localTank, dt, {
+      drive: move.normalize().toArray(),
+      hasChute: st.getAccessoryCount("parachute") > 0,
+    });
+    localPos.fromArray(localTank.position);
+    if (localTank.distance > 0) {
+      st.consumeFuel(localTank.distance * 1.15);
+      if (topology === "terrain") localYaw = Math.atan2(move.x, move.z);
+      else {
+        const camDist = clamp(camera.position.length(), 36, controls.maxDistance);
+        camera.position.lerp(localPos.clone().normalize().multiplyScalar(camDist), dt * 3.8);
+        camera.lookAt(0, 0, 0);
       }
     }
-
-    // Vertical falling + Parachute safety check on terrain / skyscraper worlds!
-    if (topology === "terrain") {
-      const surf = physics.sampleTerrainAtXZ(localPos.x, localPos.z, { includeBuildings: true });
-      const groundTargetY = surf.surfaceY + TANK_RADIUS_M;
-      if (localPos.y > groundTargetY + 0.18 || localFallVelY > 0) {
-        if (!localAirborne) {
-          localAirborne = true;
-          localFallStartY = localPos.y;
-        }
-        const fallDrop = localFallStartY - localPos.y;
-        const hasChute = st.getAccessoryCount("parachute") > 0;
-        const deployChute = fallDrop > 2.2 && localFallVelY < -2.0 && hasChute;
-        if (deployChute && !st.parachuteOpen) {
-          st.setParachuteOpen(true);
-          localVisual.setParachuteVisible(true);
-        }
-        const g = physics.getSurfaceGravity();
-        localFallVelY -= g * dt;
-        if (st.parachuteOpen) {
-          localFallVelY = Math.max(localFallVelY, -3.4); // Gentle parachute descent!
-        }
-        localPos.y += localFallVelY * dt;
-        if (localPos.y <= groundTargetY) {
-          const impactSpeed = Math.abs(localFallVelY);
-          localPos.y = groundTargetY;
-          localFallVelY = 0;
-          localAirborne = false;
-          if (st.parachuteOpen) {
-            st.consumeParachute();
-            st.setParachuteOpen(false);
-            localVisual.setParachuteVisible(false);
-          } else if (impactSpeed > 10.5) {
-            const fallDmg = Math.round((impactSpeed - 9.5) * 4.5);
-            applyLocalDamage({
-              damage: fallDmg,
-              attackerId: multiplayer.selfId,
-              weaponId: "fall",
-              suicide: true,
-              bypassShield: true,
-            });
-          }
-        }
-      } else {
-        localPos.y = groundTargetY;
-      }
-
-      // Worms-3D Sea / Molten Slag elimination!
-      if (localPos.y <= (physics.getPreset().seaLevelY ?? -4.2) + 0.45) {
-        applyLocalDamage({
-          damage: 999,
-          attackerId: multiplayer.selfId,
-          weaponId: "sea",
-          suicide: true,
-          bypassShield: true,
-        });
-      }
-    } else {
-      // Radial falling + automatic parachute deployment + spherical ocean/lava hazard!
-      const upDir = localPos.clone().normalize();
-      const surf = physics.sampleSurfaceAtDirection([upDir.x, upDir.y, upDir.z], {
-        includeBuildings: true,
+    if (localTank.usedChute) st.consumeParachute();
+    if (st.parachuteOpen !== localTank.chute) st.setParachuteOpen(localTank.chute);
+    localVisual.setParachuteVisible(localTank.chute);
+    if (localTank.drowned || localTank.damage) {
+      applyLocalDamage({
+        damage: localTank.drowned ? 999 : localTank.damage,
+        attackerId: multiplayer.selfId,
+        weaponId: localTank.drowned ? "sea" : "fall",
+        suicide: true,
+        bypassShield: true,
       });
-      const groundTargetR = surf.radius + TANK_RADIUS_M;
-      let curR = localPos.length();
-      if (curR > groundTargetR + 0.18 || localFallVelY > 0) {
-        if (!localAirborne) {
-          localAirborne = true;
-          localFallStartY = curR;
-        }
-        const fallDrop = localFallStartY - curR;
-        const hasChute = st.getAccessoryCount("parachute") > 0;
-        const deployChute = fallDrop > 2.2 && localFallVelY < -2.0 && hasChute;
-        if (deployChute && !st.parachuteOpen) {
-          st.setParachuteOpen(true);
-          localVisual.setParachuteVisible(true);
-        }
-        const g = physics.getSurfaceGravity();
-        localFallVelY -= g * dt;
-        if (st.parachuteOpen) {
-          localFallVelY = Math.max(localFallVelY, -3.4);
-        }
-        curR += localFallVelY * dt;
-        if (curR <= groundTargetR) {
-          const impactSpeed = Math.abs(localFallVelY);
-          curR = groundTargetR;
-          localFallVelY = 0;
-          localAirborne = false;
-          if (st.parachuteOpen) {
-            st.consumeParachute();
-            st.setParachuteOpen(false);
-            localVisual.setParachuteVisible(false);
-          } else if (impactSpeed > 10.5) {
-            const fallDmg = Math.round((impactSpeed - 9.5) * 4.5);
-            applyLocalDamage({
-              damage: fallDmg,
-              attackerId: multiplayer.selfId,
-              weaponId: "fall",
-              suicide: true,
-              bypassShield: true,
-            });
-          }
-        }
-      } else {
-        curR = groundTargetR;
-      }
-      localPos.copy(upDir.multiplyScalar(curR));
-
-      const seaR = physics.getPreset().seaRadius;
-      if (Number.isFinite(seaR) && curR - TANK_RADIUS_M < seaR - 0.38) {
-        applyLocalDamage({
-          damage: 999,
-          attackerId: multiplayer.selfId,
-          weaponId: "sea",
-          suicide: true,
-          bypassShield: true,
-        });
-      }
     }
 
     localVisual.group.position.copy(localPos);
@@ -1919,7 +1700,7 @@ export function createObliterateArena({
       if (!entry) {
         const mesh = new THREE.Mesh(
           new THREE.SphereGeometry(p.isSubmunition ? 0.36 : 0.52, 12, 10),
-          new THREE.MeshBasicMaterial({ color: p.colorHex }),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(p.colorHex).multiplyScalar(3.2) }),
         );
         scene.add(mesh);
 
@@ -1929,6 +1710,7 @@ export function createObliterateArena({
           trailGeo,
           new THREE.LineBasicMaterial({ color: p.trailColorHex, transparent: true, opacity: 0.85 }),
         );
+        trailLine.frustumCulled = false;
         scene.add(trailLine);
         entry = { mesh, trailLine, trailGeo };
         projectileMeshes.set(p.id, entry);
@@ -1972,6 +1754,7 @@ export function createObliterateArena({
         napalmMeshes.set(pool.id, mesh);
       }
       mesh.position.set(pool.pos[0], pool.pos[1], pool.pos[2]);
+      orientMeshOnWorld(mesh, mesh.position, topology);
       const pulse = 0.8 + Math.sin(timeSec * 14 + pool.pos[0]) * 0.22;
       mesh.scale.set(pulse, 0.45 * pulse, pulse);
     }
@@ -2023,17 +1806,18 @@ export function createObliterateArena({
 
     // 4. Pooled ULG 2.0 MLS-MPM Continuum Particles rendered purely from Read-Only ViewFrameDescriptor!
     const matTable = physics.getMaterialTable();
-    const vfSnap = viewFrameBundle?.descriptor
+    const vfSnap = viewFrameBundle?.validation?.valid
       ? getInternalViewSnapshots(viewFrameBundle.descriptor)
       : null;
     const mpmOffset = viewFrameBundle?.mpmSlice?.offset ?? 0;
     const mpmCount = viewFrameBundle?.mpmSlice?.count ?? 0;
 
     if (vfSnap && mpmCount > 0) {
-      const n = Math.min(MAX_MPM_PARTICLES, mpmCount);
+      const n = Math.ceil(Math.min(MAX_MPM_PARTICLES, mpmCount)
+        * clamp(settings0.particleDensity ?? 1, 0.25, 1));
       ejectaInstanced.count = n;
       for (let i = 0; i < n; i += 1) {
-        const idx = mpmOffset + i;
+        const idx = mpmOffset + Math.floor(i * mpmCount / n);
         const px = vfSnap.positions[idx * 3 + 0];
         const py = vfSnap.positions[idx * 3 + 1];
         const pz = vfSnap.positions[idx * 3 + 2];
@@ -2057,6 +1841,7 @@ export function createObliterateArena({
         tmpMatrix.compose(tmpVec, tmpQuat, tmpScale);
         ejectaInstanced.setMatrixAt(i, tmpMatrix);
         tmpColor.setHex(computeUlgThermalColorHex(tempK, matRow, phase));
+        if (phase === ULG_PHASE_CODES.PLASMA) tmpColor.multiplyScalar(2.4);
         ejectaInstanced.setColorAt(i, tmpColor);
       }
       ejectaInstanced.instanceMatrix.needsUpdate = true;
@@ -2083,7 +1868,7 @@ export function createObliterateArena({
         const coreMesh = new THREE.Mesh(coreGeo, coreMat);
         scene.add(coreMesh);
 
-        const ringGeo = new THREE.RingGeometry(0.76, 1.0, 32);
+        const ringGeo = new THREE.RingGeometry(0.94, 1.0, 72);
         const ringMat = new THREE.MeshBasicMaterial({
           color: sf.colorHex,
           side: THREE.DoubleSide,
@@ -2116,7 +1901,7 @@ export function createObliterateArena({
       tmpVec.set(sf.normal[0], sf.normal[1], sf.normal[2]).normalize();
       entry.ringMesh.quaternion.setFromUnitVectors(tmpUpAxis, tmpVec);
       entry.ringMesh.scale.set(ringR, ringR, ringR);
-      entry.ringMat.color.setHex(sf.colorHex);
+      entry.ringMat.color.setHex(sf.colorHex).multiplyScalar(2.4);
       entry.ringMat.opacity = fade * 0.75;
     }
     for (const [id, entry] of shockFrontVisuals.entries()) {
@@ -2131,33 +1916,9 @@ export function createObliterateArena({
       }
     }
 
-    // 6. Animate 3D Wind Stream Ribbons
-    const wind = physics.getWind();
-    const wMag = Math.hypot(wind[0], wind[2]);
-    for (let i = 0; i < windRibbons.length; i += 1) {
-      const wr = windRibbons[i];
-      wr.line.visible = wMag > 0.4;
-      if (!wr.line.visible) continue;
-      wr.line.position.x += wind[0] * 1.15 * wr.speedScale * dt;
-      wr.line.position.z += wind[2] * 1.15 * wr.speedScale * dt;
-      if (wr.line.position.x > 55) wr.line.position.x = -55;
-      if (wr.line.position.x < -55) wr.line.position.x = 55;
-      if (wr.line.position.z > 55) wr.line.position.z = -55;
-      if (wr.line.position.z < -55) wr.line.position.z = 55;
-      const pAttr = wr.geo.attributes.position;
-      pAttr.setXYZ(1, wind[0] * 0.35, 0, wind[2] * 0.35);
-      pAttr.needsUpdate = true;
-    }
-
-    // 7. Gentle ocean wave bob / spherical sea pulse & blast flash decay
-    if (seaMesh) {
-      if (topology === "terrain") {
-        seaMesh.position.y = (physics.getPreset().seaLevelY ?? -4.2) + Math.sin(timeSec * 1.4) * 0.16;
-      } else {
-        const pulse = 1 + Math.sin(timeSec * 1.35) * 0.0025;
-        seaMesh.scale.setScalar(pulse);
-      }
-    }
+    // Shading varies with simulation time, but geometry stays on the
+    // same waterline used for tank and debris contacts.
+    if (seaMesh?.material.uniforms) seaMesh.material.uniforms.time.value = timeSec;
     if (blastFlashLight.intensity > 0.05) {
       blastFlashLight.intensity *= Math.exp(-7.5 * dt);
     } else {
@@ -2228,7 +1989,7 @@ export function createObliterateArena({
     rafId = requestAnimationFrame(animate);
 
     const nowMs = performance.now();
-    const dt = clamp((nowMs - lastFrameMs) / 1000, 1 / 240, 0.14);
+    const dt = clamp((nowMs - lastFrameMs) / 1000, 0, 0.14);
     lastFrameMs = nowMs;
     const timeSec = nowMs * 0.001;
     const st = store.getState();
@@ -2266,22 +2027,20 @@ export function createObliterateArena({
     }
 
     if (st.gameStatus === "playing") {
-      updateLocalTankPhysics(dt);
-      updateBarrelAndAimArc();
-      if (bots.length > 0) updatePracticeBots(dt);
-
-      const simPlayers = getSimPlayersList();
-      const substeps = Math.max(1, Math.min(6, Math.ceil(dt / 0.025)));
-      const subDt = dt / substeps;
-      let stepRes = null;
-      for (let s = 0; s < substeps; s += 1) {
-        stepRes = physics.step(subDt, { players: simPlayers });
+      accumulatedTime += dt;
+      while (accumulatedTime >= PHYSICS_DT) {
+        updateLocalTank(PHYSICS_DT);
+        if (bots.length > 0) updatePracticeBots(PHYSICS_DT);
+        stepRes = physics.step(PHYSICS_DT, { players: getSimPlayersList() });
+        accumulatedTime -= PHYSICS_DT;
       }
+      updateBarrelAndAimArc();
+      const simPlayers = getSimPlayersList();
 
       // Turn-Based turn countdown & post-shot settlement advancement
       if (initialFiringMode === FIRING_MODES.TURN_BASED) {
         if (awaitingSettlement) {
-          if (stepRes.isSettled) {
+          if (stepRes?.isSettled) {
             settleHoldS += dt;
             if (settleHoldS >= 0.75) {
               awaitingSettlement = false;
@@ -2299,7 +2058,7 @@ export function createObliterateArena({
           }
         }
       } else if (initialFiringMode === FIRING_MODES.SYNCHRONOUS && awaitingSettlement) {
-        if (stepRes.isSettled) {
+        if (stepRes?.isSettled) {
           settleHoldS += dt;
           if (settleHoldS >= 0.8) {
             awaitingSettlement = false;
@@ -2308,7 +2067,7 @@ export function createObliterateArena({
         }
       }
 
-      if (physics.getTerrainVersion() !== lastAppliedTerrainVersion || (physics.getCraters().length > 0 && Math.floor(timeSec * 60) % 8 === 0)) {
+      if (physics.getTerrainVersion() !== lastAppliedTerrainVersion || (physics.getCraters().length > 0 && nowMs - lastSurfaceUpdate > 500)) {
         rebuildWorldSurfaceGeometry();
       }
       if (physics.getBuildingVersion() !== lastAppliedBuildingVersion) {
@@ -2425,6 +2184,7 @@ export function createObliterateArena({
     }
 
     controls.update();
+    fillLight.position.copy(camera.position).setLength(40).addScaledVector(camera.up, 54);
     composer.render();
   };
 
@@ -2432,7 +2192,13 @@ export function createObliterateArena({
     if (disposed || !container) return;
     const w = Math.max(320, container.clientWidth || window.innerWidth);
     const h = Math.max(240, container.clientHeight || window.innerHeight);
+    const previousDistance = defaultDistance();
     camera.aspect = w / h;
+    if (topology === "sphere") {
+      controls.maxDistance = Math.max(120, defaultDistance() * 1.15);
+      camera.position.setLength(camera.position.length() * defaultDistance() / previousDistance);
+      controls.handleResize();
+    }
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
     composer.setSize(w, h);
@@ -2445,7 +2211,7 @@ export function createObliterateArena({
       materialProfile = await resolvePlanetMaterialProfile(initialPlanetId);
       if (disposed) return;
       worldMat.metalness = clamp(Number(materialProfile.material.metallic) * 0.36, 0.06, 0.4);
-      worldMat.roughness = clamp(Number(materialProfile.material.roughness), 0.28, 0.9);
+      worldMat.roughness = clamp(Number(materialProfile.material.roughness), 0.52, 0.9);
       physics.reset({
         planetId: materialProfile.preset.id,
         materialProfile,
@@ -2619,7 +2385,7 @@ export function createObliterateArena({
       if (topology === "terrain") {
         controls.target.copy(localPos);
       } else {
-        camera.position.copy(localPos.clone().normalize().multiplyScalar(SPHERE_CAMERA_DIST));
+        camera.position.copy(localPos.clone().normalize().multiplyScalar(defaultDistance()));
         camera.lookAt(0, 0, 0);
       }
     },
@@ -2645,16 +2411,30 @@ export function createObliterateArena({
       }
       shockFrontVisuals.clear();
       controls.dispose();
-      await multiplayer.disconnect().catch(() => {});
       gpuAccel?.destroy?.();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
+      for (const pass of composer.passes) pass.dispose?.();
+      composer.dispose();
+      sky.dispose();
+      noise.dispose();
+      biomeTex?.dispose();
+      scene.traverse((node) => {
+        node.geometry?.dispose();
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        for (const mat of materials) {
+          mat?.map?.dispose();
+          mat?.dispose();
+        }
+      });
+      ejectaInstanced.dispose();
       renderer.dispose();
       if (typeof window !== "undefined") {
         if (window.__goBallisticDebug) delete window.__goBallisticDebug;
         if (window.__obliterateDebug) delete window.__obliterateDebug;
       }
+      await multiplayer.disconnect().catch(() => {});
     },
   };
 }

@@ -6,11 +6,12 @@
 }
 
 .defeat-title {
-  font-size: clamp(32px, 6vw, 48px);
-  color: #ff0000;
-  margin: 0 0 clamp(10px, 2vh, 15px) 0;
-  text-shadow: 0 0 clamp(15px, 3vw, 25px) #ff0000;
-  letter-spacing: clamp(2px, 0.5vw, 4px);
+  margin: 0 0 12px;
+  color: #fff;
+  font: 800 clamp(28px, 4vw, 40px)/1 var(--display);
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  transform: skewX(-8deg);
 }
 
 .defeat-reason {

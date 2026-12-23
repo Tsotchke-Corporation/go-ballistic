@@ -13,7 +13,6 @@ import {
   buildInviteUrl,
   parseMultiplayerUrlParams,
 } from "./net/ObliterateMultiplayer.js";
-import SplashScreen from "./components/SplashScreen";
 import MainMenu from "./components/ui/menus/MainMenu";
 import MultiplayerLobby from "./components/ui/menus/MultiplayerLobby";
 import ArmoryShop from "./components/ui/menus/ArmoryShop";
@@ -21,6 +20,7 @@ import SettingsMenu from "./components/ui/menus/SettingsMenu";
 import PauseMenu from "./components/ui/menus/PauseMenu";
 import DefeatScreen from "./components/ui/menus/DefeatScreen";
 import CreditsScreen from "./components/ui/menus/CreditsScreen";
+import Icon from "./components/ui/common/Icon";
 import MusicMuteButton from "./components/ui/common/MusicMuteButton";
 import "./App.css";
 
@@ -86,6 +86,7 @@ function App() {
   const getMaxVelocityCap = useGameStore((s) => s.getMaxVelocityCap);
 
   // Settings
+  const particleDensity = useSettingsStore((s) => s.particleDensity);
   const pixelSize = useSettingsStore((s) => s.pixelSize);
   const postProcessing = useSettingsStore((s) => s.postProcessing);
 
@@ -97,7 +98,6 @@ function App() {
   }, [sdk, sdkReady]);
 
   // Local UI state
-  const [showSplash, setShowSplash] = useState(() => !urlParams.autoJoin && !urlParams.isTestMode);
   const [botCount, setBotCount] = useState(() => urlParams.botCount || (urlParams.autoJoin ? 0 : 2));
   const [defeatReason, setDefeatReason] = useState(null);
   const [showHelp, setShowHelp] = useState(false);
@@ -112,7 +112,6 @@ function App() {
   const victory = gameStatus === "victory";
   const isRoundSummary = gameStatus === "round-summary" || gameStatus === "tournament-over";
   const isArenaMounted =
-    !showSplash &&
     ["playing", "paused", "victory", "round-summary", "tournament-over"].includes(gameStatus);
 
   // Apply URL invite parameters once at mount
@@ -133,11 +132,6 @@ function App() {
     }
   }, [urlParams]);
 
-  const handleSplashComplete = () => {
-    setShowSplash(false);
-    useGameStore.getState().setGameStatus("menu");
-    audio.playMusic("menu");
-  };
 
   useEffect(() => {
     if (gameStatus === "playing") {
@@ -148,9 +142,8 @@ function App() {
 
   useEffect(() => () => audio.stopMusic(), [audio]);
 
-  // Global keyboard shortcut [M] to mute/unmute music on any screen after Splash
+  // Global keyboard shortcut [M] to mute/unmute music on any screen
   useEffect(() => {
-    if (showSplash) return;
     const handleMusicKey = (event) => {
       if (event.target?.tagName === "INPUT" || event.target?.tagName === "TEXTAREA") return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -162,7 +155,7 @@ function App() {
     };
     window.addEventListener("keydown", handleMusicKey);
     return () => window.removeEventListener("keydown", handleMusicKey);
-  }, [showSplash, audio]);
+  }, [audio]);
 
   useEffect(() => {
     if (gameStatus !== "playing") return;
@@ -197,7 +190,7 @@ function App() {
         seed: 20261222 + st.roundNumber * 7919,
         botCount,
         relayUrl: urlParams.relayUrl || "",
-        settings: { pixelSize, postProcessing },
+        settings: { pixelSize, postProcessing, particleDensity },
       },
       onDefeat: (reason) => setDefeatReason(reason),
     });
@@ -216,6 +209,7 @@ function App() {
     roundNumber,
     botCount,
     pixelSize,
+    particleDensity,
     postProcessing,
     audio,
     urlParams.relayUrl,
@@ -407,7 +401,6 @@ function App() {
   };
 
   // Screen routing
-  if (showSplash) return <SplashScreen onStart={handleSplashComplete} />;
   if (gameStatus === "menu") {
     return (
       <>
@@ -482,13 +475,13 @@ function App() {
       <div className="hud-card hud-top-left">
         <div className="hud-bar-group">
           <div className="hud-bar-label">
-            <span>HULL (CAP {maxVelCap}%)</span>
+            <span>Hull</span>
             <span>{Math.ceil(hp)}%</span>
           </div>
           <div className="hud-bar-track">
             <div
               className="hud-bar-fill"
-              style={{ width: `${hpPct}%`, backgroundColor: hpPct < 30 ? "#ff3b5c" : "#00e676" }}
+              style={{ width: `${hpPct}%`, backgroundColor: hpPct < 30 ? "#ff3b5c" : "#44eab9" }}
             />
           </div>
         </div>
@@ -513,7 +506,7 @@ function App() {
 
         <div className={`hud-bar-group ${isFuelCritical() ? "fuel-critical" : ""}`}>
           <div className="hud-bar-label">
-            <span>DRIVE FUEL</span>
+            <span>Fuel</span>
             <span>{Math.floor(fuel)}%</span>
           </div>
           <div className="hud-bar-track">
@@ -530,7 +523,7 @@ function App() {
         <div className="hud-cash-row">
           <span className="hud-cash-val">${cash.toLocaleString()}</span>
           <span className="hud-chute-pill" title="Parachutes auto-deploy on fall">
-            🪂 ×{chuteStock}
+            <Icon name="chute" /> ×{chuteStock}
           </span>
         </div>
 
@@ -540,9 +533,10 @@ function App() {
             className="hud-acc-btn"
             disabled={shieldStock <= 0}
             onClick={() => arenaRef.current?.activateLocalShield()}
+            aria-label="Activate shield"
             title="Activate Shield [V]"
           >
-            🛡 {shieldStock}
+            <Icon name="shield" /> {shieldStock}
           </button>
           <button
             type="button"
@@ -551,9 +545,10 @@ function App() {
             onClick={() => {
               if (useGameStore.getState().useBattery()) audio.playSFX("hit", { volume: 0.22 });
             }}
+            aria-label="Use battery"
             title="Use Battery (+40 HP & restore power) [B]"
           >
-            🔋 {batteryStock}
+            <Icon name="battery" /> {batteryStock}
           </button>
           <button
             type="button"
@@ -562,26 +557,31 @@ function App() {
             onClick={() => {
               if (useGameStore.getState().useFuelCanister()) audio.playSFX("hit", { volume: 0.2 });
             }}
+            aria-label="Refill fuel"
             title="Refill +60 Fuel"
           >
-            ⛽ {fuelCanStock}
+            <Icon name="fuel" /> {fuelCanStock}
           </button>
           <button
             type="button"
             className={`hud-acc-btn ${homingArmed ? "active" : ""}`}
             disabled={homingStock <= 0 && !homingArmed}
             onClick={() => useGameStore.getState().armHeatGuidance()}
+            aria-pressed={homingArmed}
+            aria-label="Heat guidance"
             title="Arm Heat Guidance Homing"
           >
-            🎯 {homingStock}
+            <Icon name="sight" /> {homingStock}
           </button>
           <button
             type="button"
             className={`hud-acc-btn ${tracersActive ? "active" : ""}`}
             onClick={() => useGameStore.getState().toggleTracers()}
+            aria-pressed={tracersActive}
+            aria-label="Tracer optics"
             title="Toggle Tracer Optics"
           >
-            ✦ TRC
+            <Icon name="trace" />
           </button>
         </div>
       </div>
@@ -615,21 +615,7 @@ function App() {
               </button>
             </>
           )}
-          <span className="pill-sep">·</span>
-          <span className="pill-ulg">
-            ULG2 {ulgTelemetry?.materialSymbol || "Concrete"}
-            {ulgTelemetry?.buildingMaterialSymbol && ulgTelemetry.buildingMaterialSymbol !== ulgTelemetry.materialSymbol
-              ? `/${ulgTelemetry.buildingMaterialSymbol}`
-              : ""}
-            {ulgTelemetry?.totalBuildings > 0
-              ? ` · ${ulgTelemetry.intactBuildings}/${ulgTelemetry.totalBuildings} bldgs`
-              : ""}
-            {" · "}
-            {ulgTelemetry?.craterCount ?? 0} craters
-            {ulgTelemetry?.peakShockGPa > 0 ? ` · ${ulgTelemetry.peakShockGPa.toFixed(1)} GPa` : ""}
-            {ulgTelemetry?.ejectaCount > 0 ? ` · ${ulgTelemetry.ejectaCount} MPM` : ""}
-            {ulgTelemetry?.receipt?.rlvrPass ? " · RLVR ✓" : ""}
-          </span>
+
         </div>
 
         <div className="hud-status-strip">
@@ -663,6 +649,12 @@ function App() {
           )}
 
           <MusicMuteButton variant="pill" />
+          <button type="button" className="pill-btn" aria-label="Controls" title="Controls [H]" onClick={() => setShowHelp(true)}>
+            <Icon name="info" />
+          </button>
+          <button type="button" className="pill-btn" aria-label="Pause" title="Pause [Esc]" onClick={() => useGameStore.getState().setGameStatus("paused")}>
+            <svg className="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v16M16 4v16" stroke="currentColor" strokeWidth="5" /></svg>
+          </button>
         </div>
 
         {multiplayerStatus.killFeed?.length > 0 && (
@@ -688,14 +680,30 @@ function App() {
           K: {kills} {currentMode === "pvp" ? `| D: ${deaths}` : `| Acc: ${getAccuracy().toFixed(0)}%`}
         </div>
         {ulgTelemetry && (
-          <div className="hud-phys-sub">
-            {ulgTelemetry.planetName} (360° Planet) ·{" "}
-            {ulgTelemetry.gravityMS2.toFixed(1)} m/s² ·{" "}
-            {ulgTelemetry.peakCraterTempK > ulgTelemetry.ambientTempK + 40
-              ? `${ulgTelemetry.peakCraterTempK} K · `
-              : ""}
-            {gpuStats?.mode || (gpuStats?.available ? "WebGPU" : "ULG2-MPM")}
-          </div>
+          <details className="hud-physics">
+            <summary>{ulgTelemetry.planetName}</summary>
+            <div className="hud-phys-sub">
+              {ulgTelemetry.gravityMS2.toFixed(1)} m/s² ·{" "}
+              {ulgTelemetry.peakCraterTempK > ulgTelemetry.ambientTempK + 40
+                ? `${ulgTelemetry.peakCraterTempK} K · `
+                : ""}
+              {gpuStats?.mode || (gpuStats?.available ? "WebGPU" : "ULG2-MPM")}
+            </div>
+            <span className="pill-ulg">
+              ULG2 {ulgTelemetry?.materialSymbol || "Concrete"}
+              {ulgTelemetry?.buildingMaterialSymbol && ulgTelemetry.buildingMaterialSymbol !== ulgTelemetry.materialSymbol
+                ? `/${ulgTelemetry.buildingMaterialSymbol}`
+                : ""}
+              {ulgTelemetry?.totalBuildings > 0
+                ? ` · ${ulgTelemetry.intactBuildings}/${ulgTelemetry.totalBuildings} bldgs`
+                : ""}
+              {" · "}
+              {ulgTelemetry?.craterCount ?? 0} craters
+              {ulgTelemetry?.peakShockGPa > 0 ? ` · ${ulgTelemetry.peakShockGPa.toFixed(1)} GPa` : ""}
+              {ulgTelemetry?.ejectaCount > 0 ? ` · ${ulgTelemetry.ejectaCount} MPM` : ""}
+              {ulgTelemetry?.receipt?.rlvrPass ? " · RLVR ✓" : ""}
+            </span>
+          </details>
         )}
       </div>
 
@@ -833,12 +841,13 @@ function App() {
       {/* Bottom-Right: Power, Elevation, Heading & Fire */}
       <div className="hud-card hud-bottom-right">
         <div className="hud-slider-row">
-          <label>
-            Power: <strong>{Math.min(velocity, maxVelCap)}%</strong>
+          <label htmlFor="power">
+            Power <strong>{Math.min(velocity, maxVelCap)}%</strong>
             {maxVelCap < 100 && <span className="cap-warn"> (DMG CAP {maxVelCap}%)</span>}
           </label>
           <input
             type="range"
+            id="power"
             min="10"
             max={maxVelCap}
             value={Math.min(velocity, maxVelCap)}
@@ -846,12 +855,12 @@ function App() {
           />
         </div>
         <div className="hud-slider-row">
-          <label>Elevation: <strong>{angle}°</strong></label>
-          <input type="range" min="0" max="90" value={angle} onChange={(e) => setAngle(Number(e.target.value))} />
+          <label htmlFor="elevation">Elevation <strong>{angle}°</strong></label>
+          <input id="elevation" type="range" min="0" max="90" value={angle} onChange={(e) => setAngle(Number(e.target.value))} />
         </div>
         <div className="hud-slider-row">
-          <label>Azimuth: <strong>{heading}°</strong></label>
-          <input type="range" min="0" max="359" value={heading} onChange={(e) => setHeading(Number(e.target.value))} />
+          <label htmlFor="azimuth">Azimuth <strong>{heading}°</strong></label>
+          <input id="azimuth" type="range" min="0" max="359" value={heading} onChange={(e) => setHeading(Number(e.target.value))} />
         </div>
         <button
           type="button"
@@ -859,6 +868,7 @@ function App() {
           onClick={() => arenaRef.current?.fireLocalWeapon()}
           disabled={!alive || !isMyTurn || volleyLocked}
         >
+          <Icon name="sight" />{" "}
           {firingMode === FIRING_MODES.SYNCHRONOUS
             ? volleyLocked
               ? "LOCKED — AWAITING PEERS"

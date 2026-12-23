@@ -1,10 +1,10 @@
 .armory-root {
   position: fixed;
   inset: 0;
-  background: radial-gradient(circle at 25% 15%, #16223d 0%, #060913 72%);
+  background: var(--backdrop);
   color: #f8fafc;
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   padding: 18px;
   overflow-y: auto;
@@ -12,11 +12,14 @@
 }
 
 .armory-shell {
+  box-sizing: border-box;
+  min-width: 0;
   width: 100%;
   max-width: 1060px;
-  background: rgba(9, 14, 27, 0.94);
+  background: var(--slate);
   border: 1px solid rgba(56, 189, 248, 0.4);
-  border-radius: 16px;
+  border-radius: 8px;
+  border-top: 3px solid var(--flame);
   padding: 22px;
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
   display: flex;
@@ -42,10 +45,12 @@
 }
 
 .armory-title {
-  margin: 4px 0 0;
-  font-size: 25px;
-  letter-spacing: 1.6px;
-  color: #fef08a;
+  margin: 6px 0;
+  color: #fff;
+  font: 800 clamp(28px, 4vw, 40px)/1 var(--display);
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  transform: skewX(-8deg);
 }
 
 .armory-bank {
@@ -201,4 +206,13 @@
   display: flex;
   gap: 10px;
   align-items: center;
+}
+
+.armory-item-top strong { font: 800 18px var(--display); text-transform: uppercase; }
+@media (max-width: 600px) {
+  .armory-root, .armory-shell { padding: 10px; }
+  .armory-tabs { flex-wrap: nowrap; overflow: auto; }
+  .armory-tab { white-space: nowrap; }
+  .armory-actions { flex-wrap: wrap; }
+  .armory-actions .game-button { font-size: 16px; padding: 12px; }
 }

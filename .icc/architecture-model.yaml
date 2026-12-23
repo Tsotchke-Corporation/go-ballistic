@@ -1,0 +1,64 @@
+version: 1
+repo: go-ballistic
+name: go-ballistic-ulg
+components:
+  - id: arena
+    role: presentation
+    modules: ["src/renderer/*.js", "src/App.jsx"]
+    entry_points: [{path: src/renderer/ObliterateArenaScene.js, symbol: createObliterateArena}]
+  - id: physics
+    role: simulation
+    modules: ["src/engine/*.js"]
+    entry_points: [{path: src/engine/ulgPlanetaryPhysics.js, symbol: createUlgPlanetaryEngine}]
+  - id: multiplayer
+    role: replication
+    modules: ["src/net/*.js"]
+    entry_points: [{path: src/net/ObliterateMultiplayer.js, symbol: createObliterateMultiplayer}]
+dataflows:
+  - id: world-to-arena
+    producer: physics
+    consumer: arena
+    key_space: {kind: frame, identifier: frameIndex}
+  - id: combat-events
+    producer: arena
+    consumer: multiplayer
+    key_space: {kind: projectile, identifier: projectileId}
+# Source dependencies and authority rules are enforced separately by
+# architecture-source.yaml and the required gb-structure execution receipt.
+# The completion oracle also requires exact clean receipts for both suites.
+invariants:
+  - id: orbital-integrator
+    kind: exercise
+    severity: critical
+    capability: Compare shell and tank steps with the ULG reference
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
+  - id: shared-flight-law
+    kind: exercise
+    severity: critical
+    capability: Compare the sight with live flight and laser contact
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
+  - id: tank-motion
+    kind: exercise
+    severity: high
+    capability: Exercise tank knockback, landing and parachute consumption
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
+  - id: continuum-shock
+    kind: exercise
+    severity: high
+    capability: Exercise the Hugoniot and pressure solve
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
+  - id: validated-particle-stream
+    kind: exercise
+    severity: critical
+    capability: Render synchronized MPM impact frames in Chrome
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-browser$"}
+  - id: authenticated-materials
+    kind: exercise
+    severity: critical
+    capability: Verify the ULGMB01 bank for all eight worlds
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-unit$"}
+  - id: arena-to-network
+    kind: exercise
+    severity: high
+    capability: Exercise two-tab shots, craters and chat
+    evidence: {trace_event_kind: test_result, trace_name_pattern: "^gb-browser$"}

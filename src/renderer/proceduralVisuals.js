@@ -185,11 +185,11 @@ export function createBuildingFacadeTextures(baseHex = 0x1e293b, windowHex = 0x0
     for (let y = 0; y < h; y += 24) {
       cCtx.fillRect(0, y, w, 3);
     }
-    for (let row = 0; row < 10; row += 1) {
+    for (let row = 0; row < 8; row += 1) {
       for (let col = 0; col < 5; col += 1) {
         const lit = seededNoise(row * 19.3 + col * 7.1 + windowHex * 0.001) > 0.28;
         const wx = 10 + col * 23;
-        const wy = 10 + row * 24;
+        const wy = 10 + row * 32;
         if (lit) {
           cCtx.fillStyle = winCss;
           cCtx.fillRect(wx, wy, 14, 13);
@@ -214,40 +214,6 @@ export function createBuildingFacadeTextures(baseHex = 0x1e293b, windowHex = 0x0
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
 
   return { map, emissiveMap };
-}
-
-/**
- * Create a smooth GLSL atmospheric sky dome (horizon-to-zenith gradient).
- */
-export function createGradientSkyDome(zenithHex = 0x060918, horizonHex = 0x241d48) {
-  const geo = new THREE.SphereGeometry(260, 32, 20);
-  const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    uniforms: {
-      uZenith: { value: new THREE.Color(zenithHex) },
-      uHorizon: { value: new THREE.Color(horizonHex) },
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vWorldDir;
-      void main() {
-        vWorldDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uZenith;
-      uniform vec3 uHorizon;
-      varying vec3 vWorldDir;
-      void main() {
-        float h = clamp(abs(vWorldDir.y), 0.0, 1.0);
-        float blend = pow(h, 0.65);
-        vec3 col = mix(uHorizon, uZenith, blend);
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
-  return new THREE.Mesh(geo, mat);
 }
 
 /**
@@ -279,7 +245,7 @@ export function createFresnelAtmosphereMesh(radius, colorHex = 0x38bdf8) {
       varying vec3 vViewDir;
       void main() {
         float ndotv = clamp(-dot(vNormal, vViewDir), 0.0, 1.0);
-        float halo = pow(ndotv, 2.6) * 1.25;
+        float halo = pow(ndotv, 4.4) * 3.4;
         gl_FragColor = vec4(uColor * 1.15, clamp(halo, 0.0, 0.5));
       }
     `,
@@ -414,6 +380,25 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
     metalness: 0.5,
   });
 
+  const ceramic = new THREE.MeshStandardMaterial({ color: 0xf7f2df, roughness: 0.4 });
+  const runningLight = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x66ddff).multiplyScalar(3) });
+  const fenderGeo = new THREE.BoxGeometry(0.46, 0.22, 1.72);
+  const headlampGeo = new THREE.BoxGeometry(0.3, 0.11, 0.16);
+  const stepGeo = new THREE.BoxGeometry(0.43, 0.07, 0.14);
+  for (const side of [-1, 1]) {
+    const fender = new THREE.Mesh(fenderGeo, ceramic);
+    fender.position.set(side * .78, -.1, 0);
+    group.add(fender);
+    const lamp = new THREE.Mesh(headlampGeo, runningLight);
+    lamp.position.set(side * .78, -.08, .9);
+    group.add(lamp);
+    for (const end of [-1, 1]) {
+      const tread = new THREE.Mesh(stepGeo, trimMat);
+      tread.position.set(side * .78, -.14, end * .73);
+      group.add(tread);
+    }
+  }
+
   // Left & Right Armored Track Pods
   const trackGeo = new THREE.BoxGeometry(0.42, 0.52, 2.05);
   const leftTrack = new THREE.Mesh(trackGeo, darkMetal);
@@ -464,9 +449,9 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
 
   const barrelShaftGeo = new THREE.CylinderGeometry(0.11, 0.16, 2.35, 8);
   const barrelShaftMat = new THREE.MeshStandardMaterial({
-    color: 0xdbeafe,
+    color: 0xfffaf0,
     roughness: 0.22,
-    metalness: 0.88,
+    metalness: 0.45,
   });
   const barrelShaft = new THREE.Mesh(barrelShaftGeo, barrelShaftMat);
   barrelShaft.position.y = 1.15;
@@ -477,6 +462,23 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
   const muzzleBrake = new THREE.Mesh(muzzleBrakeGeo, trimMat);
   muzzleBrake.position.y = 2.35;
   barrelPivot.add(muzzleBrake);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(.165, .17, .44, 10), ceramic);
+  band.position.y = 1.7;
+  barrelPivot.add(band);
+  const bore = new THREE.Mesh(new THREE.CylinderGeometry(.14, .14, .04, 10), darkMetal);
+  bore.position.y = 2.53;
+  barrelPivot.add(bore);
+  if (!showLabel) {
+    // Broken selection ring leaves the gun and its trajectory unobstructed.
+    const arc = new THREE.RingGeometry(1.66, 1.77, 18, 1, .26, 1.05);
+    const paint = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    for (let i = 0; i < 4; i++) {
+      const segment = new THREE.Mesh(arc, paint);
+      segment.rotation.set(-Math.PI / 2, 0, i * Math.PI / 2);
+      segment.position.y = -.27;
+      group.add(segment);
+    }
+  }
 
   // 3D Pulsing Energy / Heavy / Mag Deflector Shield Dome
   const shieldGroup = new THREE.Group();
@@ -528,11 +530,13 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
   // Tactical Nameplate & Speech Bubble
   const nameplate = showLabel ? createNameplateSprite(callsign, colorHex) : null;
   if (nameplate) {
-    nameplate.sprite.position.set(0, 3.1, 0);
+    nameplate.sprite.position.set(0, 2, 0);
+    nameplate.sprite.center.y = -0.7;
     group.add(nameplate.sprite);
   }
   const speechBubble = createSpeechBubbleSprite();
   speechBubble.sprite.position.set(0, 4.9, 0);
+  speechBubble.sprite.center.y = -0.65;
   group.add(speechBubble.sprite);
 
   let quipHideAtMs = 0;
@@ -599,18 +603,21 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
  */
 export function createDestructibleBuildingVisual(bldg) {
   const group = new THREE.Group();
+  const lights = bldg.style === "city"
+    ? [0x70e6ff, 0xffb559, 0x71bfff, 0xfbe2b4, 0x6cefff][Math.floor(bldg.width * 100) % 5]
+    : bldg.windowColorHex;
   const { map, emissiveMap } = createBuildingFacadeTextures(
     bldg.colorHex,
-    bldg.windowColorHex,
+    lights,
     bldg.style,
   );
 
   const sideMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map,
-    emissive: new THREE.Color(bldg.windowColorHex),
+    emissive: new THREE.Color(lights),
     emissiveMap,
-    emissiveIntensity: bldg.style === "city" ? 1.15 : 0.7,
+    emissiveIntensity: bldg.style === "city" ? 0.85 : 0.58,
     roughness: bldg.style === "foundry" ? 0.42 : 0.65,
     metalness: bldg.style === "foundry" ? 0.68 : 0.28,
   });
@@ -637,13 +644,21 @@ export function createDestructibleBuildingVisual(bldg) {
   // Rooftop neon trim / parapet
   const trimGeo = new THREE.BoxGeometry(bldg.width + 0.14, 0.24, bldg.depth + 0.14);
   const trimMat = new THREE.MeshStandardMaterial({
-    color: bldg.windowColorHex,
-    emissive: bldg.windowColorHex,
-    emissiveIntensity: 1.2,
+    color: lights,
+    emissive: lights,
+    emissiveIntensity: .7,
     roughness: 0.3,
   });
   const roofTrim = new THREE.Mesh(trimGeo, trimMat);
   group.add(roofTrim);
+  const capGeo = new THREE.BoxGeometry(bldg.width, 0.17, bldg.depth);
+  const cap = new THREE.Mesh(capGeo, roofMat);
+  cap.position.y = 0.17;
+  roofTrim.add(cap);
+  const penthouseGeo = new THREE.BoxGeometry(bldg.width * .62, .52, bldg.depth * .65);
+  const penthouse = new THREE.Mesh(penthouseGeo, sideMat);
+  penthouse.position.y = .49;
+  roofTrim.add(penthouse);
 
   // Structural foundation plinth on spherical planets so bases sit flush into curved crust
   let plinth = null;
@@ -704,10 +719,10 @@ export function createDestructibleBuildingVisual(bldg) {
     }
     rubble.visible = intactFloors < totalFloors;
     if (map) {
-      map.repeat.set(1, Math.max(1, intactFloors * 0.5));
+      map.repeat.set(1, Math.max(1, intactFloors * 0.25));
     }
     if (emissiveMap) {
-      emissiveMap.repeat.set(1, Math.max(1, intactFloors * 0.5));
+      emissiveMap.repeat.set(1, Math.max(1, intactFloors * 0.25));
     }
   }
 
@@ -745,6 +760,8 @@ export function createDestructibleBuildingVisual(bldg) {
     bodyGeo.dispose();
     sideMat.dispose();
     roofMat.dispose();
+    capGeo.dispose();
+    penthouseGeo.dispose();
     trimGeo.dispose();
     trimMat.dispose();
     if (plinthGeo) plinthGeo.dispose();

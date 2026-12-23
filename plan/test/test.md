@@ -11,10 +11,13 @@ gates below before integration into `master`.
 | 2. Unit & deterministic P2P tests | `npm run test:run` | Scorched Earth arsenal/economy, ULG 2.0 `ULGMB01` bank & dual-topology physics, PeerCompute multi-peer sync/failover, Zustand store, and combat/physics math |
 | 3. Lint | `npm run lint` | Clean ESLint pass across `src/`, `scripts/`, and `tests/` with zero errors |
 | 4. Production build | `npm run build` | Self-contained GitHub Pages bundle in `docs/` (`index.html`, `.nojekyll`, `materials.ulgmb01`, `relay-config.json`, `assets/`) |
-| 5. Two-tab browser E2E | `npm run test:e2e` | Real headless Chrome two-tab session against `docs/` verifying 3D WebGL render, `ULGMB01` SHA-256 integrity, 2-pilot discovery, Armory purchase, shield activation, synchronized Baby Nuke crater & skyscraper collapse, chat delivery, and zero console/page errors |
+| 5. Two-tab browser E2E | `npm run test:e2e` | Real headless Chrome two-tab session against `docs/` verifying 3D WebGL render, `ULGMB01` SHA-256 integrity, 2-pilot discovery, Armory purchase, shield activation, radial building alignment, synchronized Baby Nuke crater and debris, shielded phone HUD layout, menu navigation, chat delivery, and zero console/page errors |
 
 ## Test suites (`tests/unit/`)
 
+- `tests/unit/engine/ulgMotion.test.js` checks the ULG reference step, live
+  flight against the sight, laser contact without side effects, surface
+  contact for rollers and napalm, knockback and parachute deployment.
 - `tests/unit/engine/ulgMpmBlastEngine.test.js` — ULG 2.0 impedance-matched
   Mie–Grüneisen Rankine–Hugoniot impacts, Helmholtz Phase EOS sound speed,
   optical complex-refractive-index laser ablation, structural yield/spall
@@ -59,3 +62,20 @@ gates below before integration into `master`.
 - When adding new gameplay mechanics synced over PeerCompute, add both a
   deterministic multi-peer unit test and an assertion in
   `scripts/verify-multiplayer-e2e.mjs` if it affects the end-to-end match loop.
+
+## ICC checks
+
+`.icc/architecture-model.yaml` checks simulation, rendering and network
+dependencies. Run `architecture-verify` with `--emit-trace`. For the
+`orbital-art-ulg` completion oracle, use `test-execution-oracle` to bind
+the five commands above to `gb-submodules`, `gb-unit`, `gb-lint`, `gb-build`
+and `gb-browser` in that order. A dirty checkout provides development
+feedback. Release evidence requires a matching clean source revision.
+
+For the additional `gb-structure` receipt, run `node scripts/verify-architecture.mjs`
+with the ICC CLI on PATH or set `ICC_BIN` to its absolute path. This checks
+the seven original source constraints in `.icc/architecture-source.yaml` and
+rejects missing checks, drift and uncheckable results. Run the behavioral
+model with `--emit-trace` **after** the test receipts. Its exercise checks
+cover the same seven boundaries through unit and headless browser tests.
+The strict completion oracle requires both evidence sources.

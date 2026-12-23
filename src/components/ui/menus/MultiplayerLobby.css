@@ -1,10 +1,10 @@
 .mp-lobby {
   position: fixed;
   inset: 0;
-  background: radial-gradient(circle at 30% 20%, #101b33 0%, #050811 70%);
+  background: var(--backdrop);
   color: #f0f6ff;
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   padding: 20px;
   overflow-y: auto;
@@ -12,12 +12,15 @@
 }
 
 .mp-lobby-card {
+  box-sizing: border-box;
+  min-width: 0;
   width: 100%;
   max-width: 960px;
-  background: rgba(10, 16, 30, 0.92);
+  background: linear-gradient(115deg, #122841f7, #061021f5);
   border: 1px solid rgba(72, 168, 255, 0.35);
-  border-radius: 16px;
-  padding: 24px;
+  border-radius: 8px;
+  border-top: 3px solid var(--flame);
+  padding: 20px;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65);
 }
 
@@ -26,15 +29,17 @@
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  padding-bottom: 16px;
+  padding-bottom: 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .mp-lobby-title {
-  margin: 0;
-  font-size: 26px;
-  letter-spacing: 2px;
-  color: #5eead4;
+  margin: 0 0 12px;
+  color: #fff;
+  font: 800 clamp(28px, 4vw, 40px)/1 var(--display);
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  transform: skewX(-8deg);
 }
 
 .mp-lobby-sub {
@@ -47,7 +52,7 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 20px;
-  margin-top: 20px;
+  margin-top: 14px;
 }
 
 @media (max-width: 780px) {
@@ -63,12 +68,12 @@
   padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .mp-panel h3 {
   margin: 0;
-  font-size: 14px;
+  font: 800 19px var(--display);
   text-transform: uppercase;
   letter-spacing: 1px;
   color: #7dd3fc;
@@ -78,6 +83,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
   font-size: 13px;
   color: #cbd5e1;
 }
@@ -156,9 +162,9 @@
 }
 
 .mp-chip.active {
-  border-color: #34d399;
-  background: rgba(16, 185, 129, 0.22);
-  color: #a7f3d0;
+  border-color: var(--flame);
+  background: #ff9d201c;
+  color: #ffbf64;
 }
 
 .mp-dual-row {
@@ -184,8 +190,8 @@
 
 .mp-planet-card {
   text-align: left;
-  padding: 10px;
-  border-radius: 10px;
+  padding: 9px;
+  border-radius: 5px;
   border: 1px solid rgba(148, 163, 184, 0.22);
   background: rgba(15, 23, 42, 0.72);
   color: #f8fafc;
@@ -205,8 +211,9 @@
 }
 
 .mp-planet-orb {
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
+  position: relative;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -248,8 +255,8 @@
 }
 
 .mp-lobby-footer {
-  margin-top: 20px;
-  padding-top: 16px;
+  margin-top: 14px;
+  padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   justify-content: space-between;
@@ -262,4 +269,39 @@
   font-size: 12px;
   color: #94a3b8;
   max-width: 540px;
+}
+
+.mp-lobby-title { margin-bottom: 0; }
+.mp-panel h3 small {
+  float: right;
+  font: 600 13px/2 var(--display);
+  color: #a8c7dd;
+}
+.mp-planet-orb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: repeating-linear-gradient(-24deg, #07192824 0 2px, transparent 3px 5px);
+  box-shadow: inset -6px -5px 8px #03081dcc, inset 2px 1px 3px #dbf6ff99;
+}
+.mp-planet-card:hover, .mp-chip:hover { border-color: #bee4ff; }
+.mp-planet-card.active { background: #1664a95c; }
+.mp-dual-row input, .mp-panel, .mp-label input { min-width: 0; }
+.mp-mat-stats { overflow-wrap: anywhere; }
+.mp-dual-row label { display: grid; grid-template-columns: 1fr auto; }
+.mp-dual-row input { grid-column: span 2; width: 100%; }
+.mp-dual-row strong { color: var(--flame); }
+@media (max-width: 600px) {
+  .mp-lobby, .mp-lobby-card, .mp-panel { padding: 10px; }
+  .mp-lobby-sub, .mp-lobby .music-mute-label { display: none; }
+  .mp-lobby-header { gap: 6px; flex-wrap: wrap; }
+  .mp-mode-row, .mp-room-row { gap: 4px; }
+  .mp-chip, .mp-mini-btn { padding: 8px 5px; }
+  .mp-planet-list, .mp-mat-stats { grid-template-columns: 1fr 1fr; }
+  .mp-planet-card { padding: 6px; min-width: 0; }
+  .mp-planet-orb { width: 19px; height: 19px; }
+  .mp-planet-top { gap: 6px; }
+  .mp-tip { display: none; }
+  .mp-lobby-footer .game-button { padding: 14px; font-size: 17px; }
 }

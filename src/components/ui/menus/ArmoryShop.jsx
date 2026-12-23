@@ -51,9 +51,9 @@ export default function ArmoryShop({ onReadyDeploy }) {
         <div className="armory-header">
           <div>
             <div className="armory-eyebrow">
-              ROUND {roundNumber} OF {totalRounds} · NEXT DROPZONE: {nextWorld.name.toUpperCase()} (360° TINY PLANET)
+              ROUND {roundNumber} OF {totalRounds} · NEXT DROPZONE: {nextWorld.name.toUpperCase()}
             </div>
-            <h1 className="armory-title">GO BALLISTIC ARMORY &amp; BLACK MARKET</h1>
+            <h1 className="armory-title">Armory &amp; Black Market</h1>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
             <MusicMuteButton variant="pill" />

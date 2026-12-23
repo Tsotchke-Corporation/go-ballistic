@@ -1,3 +1,4 @@
+import Icon from "./Icon";
 import { useSettingsStore } from "../../../state/stores/settingsStore";
 import { audioManager } from "../../../audio/AudioManager";
 import "./MusicMuteButton.css";
@@ -26,7 +27,7 @@ export default function MusicMuteButton({ variant = "pill", className = "" }) {
       data-testid="music-mute-btn"
     >
       <span className="music-mute-icon" aria-hidden="true">
-        {musicMuted ? "🔇" : "🎵"}
+        <Icon name={musicMuted ? "muted" : "sound"} />
       </span>
       <span className="music-mute-label">
         {musicMuted ? "Music: OFF" : "Music: ON"}

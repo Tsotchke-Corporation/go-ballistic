@@ -33,7 +33,7 @@ flowchart LR
 
 ### 1. Strict submodule pinning (`ulg@ulg2` + `peercompute@main`)
 
-- `vite.config.js` maps `@ulg-core`, `@ulg-view`, `@ulg-runtime`, and
+- `vite.config.js` maps `@ulg-src`, `@ulg-core`, `@ulg-view`, `@ulg-runtime`, and
   `@peercompute/core` explicitly to the submodule paths under `vendor/`.
 - A custom Vite plugin (`pinPeerComputeCorePlugin`) intercepts any relative
   import inside `vendor/ulg` that references `peercompute/src/peercompute/core.js`
@@ -43,12 +43,17 @@ flowchart LR
 
 ### 2. Dual-topology multi-world physics (`src/engine/ulgPlanetaryPhysics.js`)
 
-- **Terrain worlds (`topology: "terrain"`):** Heightfield islands/cities with
-  parametric skyscraper/tower layouts (`buildings`), floor-by-floor damage and
-  collapse, water hazard elevation, and dynamic 3D wind.
-- **Spherical worlds (`topology: "sphere"`):** 360° planetary shell with
-  Fibonacci tank spawn distribution, radial surface gravity, and orbital
-  projectile trajectories.
+- All eight playable worlds are spheres. The engine also supports a heightfield.
+  Terrain, roofs and contact heights come from the engine in both cases.
+- `src/engine/ulgMotion.js` runs the pinned ULG interleaved N-body reference
+  for shells, tank motion, sliding weapons, fire pools and post-grid blast
+  debris. The adapter supplies the planet's GM, controls, wind, shield and
+  guidance forces, friction and surface constraints. The reference advances
+  float32 positions and velocities. The projectile export also encodes
+  positions with ULG's double-single helper.
+- The sight reuses the launch, flight and collision functions through the
+  first contact or split. Other tanks are held at their current positions
+  during prediction. Laser targeting and live beams share one ray query.
 - Every impact updates ULG 2.0 conservative continuum operators (`eshkol-sse1`),
   records incremental DBSP Z-Set deltas for hot crater sectors, and produces an
   auditable RLVR conservation receipt.
@@ -72,10 +77,16 @@ flowchart LR
 
 ### 4. Rendering & performance budget
 
-- `ObliterateArenaScene.js` runs fixed physics substeps (`<= 0.025s`, clamped
+- `ObliterateArenaScene.js` runs fixed physics substeps (`1/60s`, clamped
   at `0.14s` frame delta) so ballistic arcs and crater impacts remain consistent
   across both high-refresh GPUs and software WebGL (SwiftShader in CI/E2E).
-- `UnrealBloomPass` operates at half resolution to keep frame times responsive.
+- The renderer samples the deformed crust for mesh vertices. Material shaders
+  add surface detail, water and molten seas. A single cubemap bake provides
+  stars, cloud bands and a distant moon. Only the GPU materials animate
+  those details. Gameplay uses the engine surfaces and validated ULG frames.
+- The main menu replaces the separate start screen. Its original artwork,
+  SVG title and Barlow Condensed fonts are bundled locally. Vite copies the
+  font license from `public/` into the Pages output.
 
 ## References
 

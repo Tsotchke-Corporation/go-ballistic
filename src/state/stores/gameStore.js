@@ -15,8 +15,8 @@ import { WORLD_ROTATION_ORDER } from "../../engine/ulgMaterialCatalog.js";
  * Preserves 100% backwards compatibility with existing unit tests.
  */
 export const useGameStore = create((set, get) => ({
-  // Game status: 'splash', 'menu', 'lobby', 'shop', 'playing', 'paused', 'round-summary', 'tournament-over', 'settings', 'victory', 'defeat', 'credits'
-  gameStatus: "splash",
+  // Game status: 'menu', 'lobby', 'shop', 'playing', 'paused', 'round-summary', 'tournament-over', 'settings', 'victory', 'defeat', 'credits'
+  gameStatus: "menu",
   previousGameStatus: null,
   currentMode: "pvp", // 'pvp' | 'coop' | 'solo'
   firingMode: FIRING_MODES.TURN_BASED, // 'turn-based' | 'synchronous' | 'realtime'

@@ -85,9 +85,9 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
       <div className="mp-lobby-card">
         <div className="mp-lobby-header">
           <div>
-            <h1 className="mp-lobby-title">GO BALLISTIC · WAR ROOM</h1>
+            <h1 className="mp-lobby-title">War Room</h1>
             <p className="mp-lobby-sub">
-              Scorched Earth × Worms 3D · ULG 2.0 Continuum Physics · PeerCompute P2P Mesh
+              Choose your tank, rules and starting world.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -101,7 +101,7 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
         <div className="mp-lobby-grid">
           {/* Left column: Commander, Room & Scorched Rules */}
           <div className="mp-panel">
-            <h3>Commander &amp; PeerCompute Room</h3>
+            <h3>Match setup</h3>
 
             <label className="mp-label">
               Callsign
@@ -132,7 +132,7 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
             </div>
 
             <label className="mp-label">
-              Room Code (PeerCompute P2P + Multi-Tab)
+              Room code
               <div className="mp-room-row">
                 <input
                   className="mp-input"
@@ -175,7 +175,7 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
             </div>
 
             <div className="mp-label">
-              Scorched Earth Firing Mode
+              Firing mode
               <div className="mp-mode-row">
                 {[
                   { id: FIRING_MODES.TURN_BASED, label: "Turn-Based" },
@@ -238,10 +238,10 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
           {/* Right column: Multi-World Selector (3D Cities & Islands + Spherical Planets) */}
           <div className="mp-panel">
             <h3>
-              360° Tiny Planets ({planetProfile?.fromUlgmb01 ? "ULGMB01 ✓" : "Loading"})
+              Battlefield <small>{planetProfile?.fromUlgmb01 ? "ULG materials verified" : "Loading materials"}</small>
             </h3>
 
-            <div className="mp-subhead">360° City &amp; Citadel Planets</div>
+            <div className="mp-subhead">Cities &amp; citadels</div>
             <div className="mp-planet-list">
               {urbanPlanets.map((p) => (
                 <button
@@ -269,7 +269,7 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
               ))}
             </div>
 
-            <div className="mp-subhead">360° Deep-Space Planets</div>
+            <div className="mp-subhead">Deep space</div>
             <div className="mp-planet-list">
               {deepSpacePlanets.map((p) => (
                 <button
@@ -322,14 +322,14 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
 
         <div className="mp-lobby-footer">
           <div className="mp-tip">
-            Send the Invite Link to friends or open a second tab — PeerCompute syncs turns, wind, skyscrapers, craters, shields, and armory rounds automatically!
+            Share your invite link to bring other pilots into this room.
           </div>
           <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
             <Button variant="secondary" size="medium" onClick={() => handleAction(onOpenShop)}>
-              PRE-ROUND ARMORY SHOP
+              Armory
             </Button>
             <Button size="large" onClick={() => handleAction(onDeploy)}>
-              LAUNCH BATTLE
+              Launch battle
             </Button>
           </div>
         </div>
