@@ -84,9 +84,9 @@ describe('gameStore', () => {
     it('should not exceed max fuel', () => {
       const { addFuel } = useGameStore.getState();
       
-      addFuel(50);
+      addFuel(350);
       
-      expect(useGameStore.getState().fuel).toBe(100); // Capped at max
+      expect(useGameStore.getState().fuel).toBe(400); // Capped at max
     });
 
     it('should detect critical fuel level', () => {
@@ -167,7 +167,7 @@ describe('gameStore', () => {
       expect(state.gameStatus).toBe('playing');
       expect(state.startTime).toBeTruthy();
       expect(state.score).toBe(0);
-      expect(state.fuel).toBe(100);
+      expect(state.fuel).toBe(400);
     });
 
     it('should reset game state', () => {
@@ -184,7 +184,7 @@ describe('gameStore', () => {
       expect(state.kills).toBe(0);
       expect(state.shots).toBe(0);
       expect(state.score).toBe(0);
-      expect(state.fuel).toBe(100);
+      expect(state.fuel).toBe(400);
       expect(state.fuelUsed).toBe(0);
     });
 
@@ -220,9 +220,10 @@ describe('gameStore', () => {
     });
 
     it('should get fuel percentage', () => {
-      const { consumeFuel, getFuelPercentage } = useGameStore.getState();
+      const { setFuel, consumeFuel, getFuelPercentage } = useGameStore.getState();
       
-      consumeFuel(50);
+      setFuel(400);
+      consumeFuel(200);
       
       expect(getFuelPercentage()).toBe(50);
     });

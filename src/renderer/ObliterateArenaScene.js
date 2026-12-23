@@ -13,6 +13,7 @@
  *    and Cinematic Follow-Cam with Impact Shake!)
  */
 
+import { FUEL_START } from "../constants/gameplay.js";
 import { PHYSICS_DT } from "../engine/ulgMotion.js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
@@ -39,8 +40,10 @@ import {
   createUlgPlanetaryEngine,
 } from "../engine/ulgPlanetaryPhysics.js";
 import {
+  forecastSamples,
   getWorldTangentFrame,
   solveUlgAimForTarget,
+  trackUlgAim,
 } from "../engine/ulgAimSolver.js";
 import {
   createArenaPointerController,
@@ -76,6 +79,7 @@ import {
   decodeMechanics,
   encodeMechanics,
   gunState,
+  scorchTank,
   stepTankMechanics,
 } from "../engine/ulgTankMechanics.js";
 import {
@@ -103,7 +107,7 @@ import {
 } from "./orbitalMaterials.js";
 
 // A shell can loop the planet for 24 s. Play moves on while it is still up.
-const MAX_SETTLE_WAIT_S = 9;
+const MAX_SETTLE_WAIT_S = 12;
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -325,9 +329,9 @@ export function createObliterateArena({
   const width = Math.max(320, container.clientWidth || window.innerWidth || 800);
   const height = Math.max(240, container.clientHeight || window.innerHeight || 600);
 
-  const defaultDistance = () => Math.max(58, 56 / camera.aspect);
+  const defaultDistance = () => PLANET_RADIUS_M + Math.max(36, 34 / camera.aspect);
 
-  const camera = new THREE.PerspectiveCamera(60, width / height, 1, 600);
+  const camera = new THREE.PerspectiveCamera(60, width / height, 0.5, 1600);
   if (topology === "terrain") {
     camera.position.set(0, 38, 62);
     camera.lookAt(0, 4, 0);
@@ -410,8 +414,8 @@ export function createObliterateArena({
     controls.dynamicDampingFactor = 0.16;
     controls.noPan = true;
     controls.keys = ["", "", ""]; // A, S and D drive the tank
-    controls.minDistance = 28;
-    controls.maxDistance = Math.max(120, defaultDistance() * 1.15);
+    controls.minDistance = PLANET_RADIUS_M + 9;
+    controls.maxDistance = Math.max(PLANET_RADIUS_M * 5, defaultDistance() * 1.15);
     controls.rotateSpeed = 1.45;
     controls.zoomSpeed = 1.15;
   }
@@ -454,12 +458,12 @@ export function createObliterateArena({
   scene.add(hemiLight);
 
   const sunLight = new THREE.DirectionalLight(0xffe9c9, 3.2);
-  sunLight.position.copy(SUN_DIRECTION).multiplyScalar(80);
+  sunLight.position.copy(SUN_DIRECTION).multiplyScalar(PLANET_RADIUS_M * 3);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(tier.shadowMap, tier.shadowMap);
   sunLight.shadow.camera.near = 5;
-  sunLight.shadow.camera.far = 180;
-  const sc = topology === "terrain" ? 56 : 33;
+  sunLight.shadow.camera.far = PLANET_RADIUS_M * 5;
+  const sc = topology === "terrain" ? 56 : 40;
   sunLight.shadow.camera.left = -sc;
   sunLight.shadow.camera.right = sc;
   sunLight.shadow.camera.top = sc;
@@ -530,11 +534,11 @@ export function createObliterateArena({
     surface = createPlanetSurface({ physics, segments: tier.faceSegments, material: worldMat, seaMesh });
     worldMesh = surface.mesh;
     scene.add(worldMesh);
-    clouds = tier.clouds ? createCloudShell(preset0, world, PLANET_RADIUS_M * 1.15) : null;
+    clouds = tier.clouds ? createCloudShell(preset0, world, PLANET_RADIUS_M + 19) : null;
     if (clouds) scene.add(clouds);
 
     atmoMesh = createFresnelAtmosphereMesh(
-      PLANET_RADIUS_M * 1.2,
+      PLANET_RADIUS_M * 1.16,
       preset0.atmosphereHex || 0x38bdf8,
     );
     scene.add(atmoMesh);
@@ -547,7 +551,7 @@ export function createObliterateArena({
   scene.add(localVisual.group);
 
   // Predicted wind+gravity ballistic trajectory arc (extended when Tracer Optics active!)
-  const maxArcSamples = 64;
+  const maxArcSamples = topology === "terrain" ? 64 : forecastSamples(physics);
   const aimArcPoints = new Float32Array(maxArcSamples * 3);
   const aimArcGeo = new THREE.BufferGeometry();
   aimArcGeo.setAttribute("position", new THREE.BufferAttribute(aimArcPoints, 3));
@@ -605,7 +609,7 @@ export function createObliterateArena({
 
   // Persistent last-shot Tracer Line (classic Scorched Earth Tracer calibration!)
   const lastShotTraceGeo = new THREE.BufferGeometry();
-  lastShotTraceGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(64 * 3), 3));
+  lastShotTraceGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(maxArcSamples * 3), 3));
   const lastShotTraceMat = new THREE.LineBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
@@ -1073,7 +1077,7 @@ export function createObliterateArena({
     if (entry.mechanics) entry.visual.setMechanics(entry.mechanics.parts);
     entry.visual.setShieldVisual(peer.shieldType, peer.shieldHp);
     entry.visual.setParachuteVisible(peer.parachuteOpen);
-    entry.visual.updateNameplate(peer.callsign, peer.hp, peer.shieldHp, peer.maxShieldHp);
+    entry.visual.updateNameplate(peer.callsign, entry.mechanics?.parts, peer.shieldHp, peer.maxShieldHp);
     return entry;
   }
 
@@ -1170,7 +1174,7 @@ export function createObliterateArena({
       velocityPct: cappedVel,
       homing: st.homingArmed,
       players: getSimPlayersList(),
-      samples: st.tracersActive ? maxArcSamples : 30,
+      samples: st.tracersActive ? maxArcSamples : Math.ceil(maxArcSamples * 0.55),
     });
     const isLaser = getWeaponSpec(st.currentWeapon).behavior === "laser";
     for (let i = 0; i < points.length; i++) aimArcPoints.set(points[i], i * 3);
@@ -1211,9 +1215,16 @@ export function createObliterateArena({
       currentVelocity: st.weaponConfig.velocity,
       samples: maxArcSamples,
     });
-    if (!sol) return null;
+    return sol ? applyAim(sol, hitKind) : null;
+  }
 
-    st.updateWeaponConfig({
+  function applyAim(sol, hitKind, following = false) {
+    const st = store.getState();
+    const targetPoint = sol.targetPoint;
+    const cfg = st.weaponConfig;
+    const changed = cfg.heading !== sol.heading || cfg.angle !== sol.angle || cfg.velocity !== sol.velocity;
+    follow.set = { heading: sol.heading, angle: sol.angle, velocity: sol.velocity };
+    if (changed) st.updateWeaponConfig({
       heading: sol.heading,
       angle: sol.angle,
       velocity: sol.velocity,
@@ -1230,18 +1241,78 @@ export function createObliterateArena({
     lastAimTarget = {
       ...sol,
       hitKind,
-      maxVelocityCap: maxVelCap,
+      following,
+      maxVelocityCap: st.getMaxVelocityCap(),
       atMs: Date.now(),
     };
-    updateBarrelAndAimArc();
-    audio?.playSFX?.("ui-click", { volume: 0.14 });
-    onAimTargetChange?.(lastAimTarget);
+    if (!following) {
+      updateBarrelAndAimArc();
+      audio?.playSFX?.("ui-click", { volume: 0.14 });
+    }
+    if (changed || !following) onAimTargetChange?.(lastAimTarget);
     return lastAimTarget;
+  }
+
+  /** What the pointer is over: a tank, a target, a wall, the ground or the sea. */
+  function pickOnSphere() {
+    const { origin, direction } = pickRaycaster.ray;
+    const limit = PLANET_RADIUS_M + 24;
+    const along = -origin.dot(direction);
+    const nearest = tmpVec.copy(origin).addScaledVector(direction, along);
+    const miss = nearest.length();
+    let far = Infinity;
+    let found = null;
+    if (miss < limit) {
+      const half = Math.sqrt(limit * limit - miss * miss);
+      const sea = preset0.seaRadius ?? 0;
+      let last = Math.max(0, along - half);
+      const p = [0, 0, 0];
+      const at = (t) => { for (let i = 0; i < 3; i += 1) p[i] = origin.getComponent(i) + direction.getComponent(i) * t; };
+      const kindAt = (t) => {
+        at(t);
+        const r = Math.hypot(...p);
+        if (r <= physics.sampleSurfaceAtDirection(p).groundRadius) return "surface";
+        if (r <= sea) return "sea";
+        return r < PLANET_RADIUS_M + 20 && physics.hitsStructure(p) ? "building" : null;
+      };
+      for (let t = last; t < along + half; t += 0.7) {
+        let kind = kindAt(t);
+        if (!kind) { last = t; continue; }
+        let hi = t;
+        for (let i = 0; i < 6; i += 1) {
+          const mid = (last + hi) / 2, k = kindAt(mid);
+          if (k) { hi = mid; kind = k; } else last = mid;
+        }
+        at(hi);
+        far = hi;
+        found = { point: [...p], hitKind: kind };
+        break;
+      }
+    }
+    const bodies = [
+      ...[...remoteVisuals.values()].filter((e) => e.alive).map((e) => [e.currentPos.toArray(), "tank"]),
+      ...bots.filter((b) => b.alive).map((b) => [b.position, "tank"]),
+      ...physics.getTargets().filter((t) => t.alive).map((t) => [t.position, "target"]),
+    ];
+    let best = null;
+    for (const [pos, hitKind] of bodies) {
+      const v = tmpAim.fromArray(pos).sub(origin);
+      const t = v.dot(direction);
+      if (t < 0 || t > far + 2 || v.lengthSq() - t * t > 1.9 ** 2 || (best && t > best.t)) continue;
+      best = { t, point: [...pos], hitKind };
+    }
+    if (best) return { point: best.point, hitKind: best.hitKind };
+    if (found) return found;
+    // Pointing at the sky means the horizon in that direction.
+    const edge = nearest.normalize().toArray();
+    const r = physics.sampleSurfaceAtDirection(edge).radius;
+    return { point: edge.map((v) => v * r), hitKind: "horizon" };
   }
 
   function pickWorldTargetAtNdc(ndcX, ndcY) {
     camera.updateMatrixWorld(true);
     pickRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+    if (topology === "sphere") return pickOnSphere();
 
     // 1. Prioritize direct hits on enemy tanks and targets
     const entityPickables = [];
@@ -1290,8 +1361,45 @@ export function createObliterateArena({
     return null;
   }
 
+  const tmpAim = new THREE.Vector3();
+  // The gun follows the mouse. A key or slider change holds until it moves again.
+  const follow = { ndc: null, moved: false, atMs: 0, restMs: 0, settled: true, set: null, last: null, tank: new THREE.Vector3(), eye: new THREE.Vector3() };
+
+  function followPointer(nowMs) {
+    if (!follow.ndc || pointerOrbiting || userControlsActive || topology !== "sphere") return;
+    const st = store.getState();
+    if (!st.alive || nowMs - follow.atMs < 34) return;
+    const cfg = st.weaponConfig;
+    if (!follow.moved && follow.set && (cfg.heading !== follow.set.heading || cfg.angle !== follow.set.angle || cfg.velocity !== follow.set.velocity)) return;
+    const shellCam = followCamEnabled && physics.getProjectiles().length > 0;
+    const shifted = follow.tank.distanceToSquared(localPos) > 0.01 || (!shellCam && follow.eye.distanceToSquared(camera.position) > 0.04);
+    const settle = !follow.settled && nowMs - follow.restMs > 160;
+    if (!follow.moved && !shifted && !settle) return;
+    if (follow.moved || shifted) { follow.settled = false; follow.restMs = nowMs; }
+    follow.atMs = nowMs;
+    follow.tank.copy(localPos);
+    follow.eye.copy(camera.position);
+    const picked = follow.moved || shifted || !follow.last ? pickWorldTargetAtNdc(follow.ndc.ndcX, follow.ndc.ndcY) : follow.last.picked;
+    follow.moved = false;
+    const shared = {
+      engine: physics, origin: localPos.toArray(), targetPoint: picked.point, weaponId: st.currentWeapon,
+      maxVelocityPct: st.getMaxVelocityCap(), shooterId: multiplayer.selfId, homing: st.homingArmed, players: getSimPlayersList(),
+    };
+    let sol;
+    if (settle) {
+      // The pointer rests. If the quick answer still misses, search properly once.
+      follow.settled = true;
+      if (follow.last.sol.reachable) return;
+      sol = solveUlgAimForTarget({ ...shared, minVelocityPct: 10, currentHeading: cfg.heading, currentAngle: cfg.angle, currentVelocity: cfg.velocity, samples: maxArcSamples });
+      if (!sol || sol.errorM >= follow.last.sol.errorM) return;
+    } else sol = trackUlgAim({ ...shared, previous: follow.last?.sol, samples: maxArcSamples });
+    follow.last = { picked, sol };
+    applyAim(sol, picked.hitKind, true);
+  }
+
   const pointerController = createArenaPointerController({
     domElement: renderer.domElement,
+    onHover: (ndc) => { follow.ndc = ndc; follow.moved = true; },
     onOrbitStateChange: (active) => {
       pointerOrbiting = Boolean(active);
     },
@@ -1337,7 +1445,7 @@ export function createObliterateArena({
     }
 
     // In solo your own shell is always fatal. Its side effects are not.
-    const sideEffect = ["fire", "debris", "fall"].includes(weaponId);
+    const sideEffect = ["fire", "debris", "fall", "lava"].includes(weaponId);
     const effectiveDamage = initialMode === "solo" && suicide && !sideEffect ? st.hp : damage;
     const shieldBefore = bypassShield ? 0 : st.shieldHp;
     st.applyDamage(effectiveDamage, { bypassShield, suicide });
@@ -1345,8 +1453,7 @@ export function createObliterateArena({
     shockPass.hit(clamp(effectiveDamage / 60, 0.15, 0.8));
     const after = store.getState();
     localVisual.setShieldVisual(after.shieldType, after.shieldHp);
-    localVisual.updateNameplate(after.callsign, after.hp, after.shieldHp, after.maxShieldHp);
-    const lethal = after.hp <= 0;
+        const lethal = after.hp <= 0;
 
     if (!fromRemote && isMultiplayer) {
       multiplayer.broadcastPlayerDamage({
@@ -1390,25 +1497,24 @@ export function createObliterateArena({
     }
   }
 
-  function damageBot(botId, rawDamage, attackerId, _weaponId, knockback) {
+  function damageBot(botId, rawDamage, attackerId, weaponId, knockback) {
     const bot = bots.find((b) => b.id === botId);
     if (!bot || !bot.alive) return;
     if (knockback) bot.motion = physics.applyTankImpulse(bot.motion, knockback);
     const res = applyDamageWithShield(bot, rawDamage);
     bot.shieldHp = res.remainingShield;
     if (bot.shieldHp <= 0) bot.shieldType = "none";
-    bot.hp = Math.max(0, bot.hp - res.hullDamage);
-    hurtMechanics(bot.visual, bot.mech, res.hullDamage, knockback, _weaponId);
+    hurtMechanics(bot.visual, bot.mech, res.hullDamage, knockback, weaponId);
     bot.visual.setShieldVisual(bot.shieldType, bot.shieldHp);
-    bot.visual.updateNameplate(bot.callsign, bot.hp, bot.shieldHp, bot.maxShieldHp);
+    bot.visual.updateNameplate(bot.callsign, bot.mech.parts, bot.shieldHp, bot.maxShieldHp);
 
     if (attackerId === multiplayer.selfId && rawDamage > 0) {
       store.getState().recordRoundDamageDealt(rawDamage);
     }
 
-    if (bot.hp <= 0) {
+    if (bot.mech.lost) {
       bot.alive = false;
-      bot.visual.showQuip(pickTalkingTankQuip("die"));
+      store.getState().setActiveQuip({ peerId: bot.id, text: `${bot.callsign}: ${bot.mech.lost}`, atMs: Date.now() });
       wreckTank(bot.visual, bot.mech);
       bot.visual.group.visible = false;
       if (initialFiringMode === FIRING_MODES.REALTIME) {
@@ -1416,7 +1522,7 @@ export function createObliterateArena({
       }
       if (attackerId === multiplayer.selfId) {
         store.getState().incrementKills();
-        store.getState().addFuel(25);
+        store.getState().addFuel(100);
         audio?.playSFX?.("hit", { volume: 0.35 });
         checkPvpVictory();
       }
@@ -1473,7 +1579,7 @@ export function createObliterateArena({
         const lethal = estNewHp <= 0;
         if (lethal) {
           store.getState().incrementKills();
-          store.getState().addFuel(25);
+          store.getState().addFuel(100);
           audio?.playSFX?.("hit", { volume: 0.38 });
           checkPvpVictory();
         }
@@ -1786,7 +1892,7 @@ export function createObliterateArena({
       const startShield = i % 2 === 1 ? "energy" : "none";
       const shieldHp = startShield === "energy" ? 65 : 0;
       visual.setShieldVisual(startShield, shieldHp);
-      visual.updateNameplate(name, 100, shieldHp, shieldHp);
+      visual.updateNameplate(name, null, shieldHp, shieldHp);
 
       bots.push({
         id: `bot-${i + 1}`,
@@ -1795,18 +1901,48 @@ export function createObliterateArena({
         colorHex: color,
         position: [...spawn.position],
         motion: { position: [...spawn.position] },
-        hp: 100,
+        fuel: FUEL_START,
         shieldType: startShield,
         shieldHp,
         maxShieldHp: shieldHp,
         alive: true,
         respawnAtMs: 0,
         nextFireMs: Date.now() + 2600 + i * 1500,
-        movePhase: i * 1.7,
+        course: new THREE.Vector3(0, 0, 1), courseUntilMs: 0, lean: visual.group.position.clone().normalize(), gunDir: null, yaw: i * 1.1,
         mech: createTankMechanics({ ambientTempK: preset0.ambientTempK }),
         visual,
       });
     }
+  }
+
+  /** Pick where a bot drives. Returns false when it should hold still. */
+  function steerBot(bot, now) {
+    if (topology === "terrain" || store.getState().gameStatus !== "playing") return false;
+    const turnBased = initialFiringMode !== FIRING_MODES.REALTIME;
+    if (turnBased && (activeTurnId !== bot.id || awaitingSettlement)) return false;
+    // Damaged tanks stop so the crew can patch them.
+    if (bot.mech.repairing && bot.mech.parts[bot.mech.repairing] < 0.3) return false;
+    const up = plumb.fromArray(bot.position).normalize().clone();
+    if (now >= bot.courseUntilMs) {
+      const { north, east } = getWorldTangentFrame(bot.position, topology);
+      const shore = Number.isFinite(preset0.seaRadius) ? preset0.seaRadius + 0.5 : 0;
+      const here = physics.sampleSurfaceAtDirection(up.toArray()).groundRadius;
+      bot.resting = Math.random() < 0.3;
+      for (let tries = 0; tries < 8; tries += 1) {
+        const a = Math.random() * Math.PI * 2;
+        const course = north.map((v, i) => v * Math.cos(a) + east[i] * Math.sin(a));
+        const clear = [2, 5, 9].every((m) => {
+          const h = physics.sampleSurfaceAtDirection(up.toArray().map((v, i) => v + course[i] * (m / PLANET_RADIUS_M)), { includeBuildings: true }).radius;
+          return h > shore && Math.abs(h - here) < 0.8 + m * 0.4;
+        });
+        if (clear) { bot.course.fromArray(course); break; }
+        if (tries === 7) bot.resting = true;
+      }
+      bot.courseUntilMs = now + 1600 + Math.random() * 2200;
+    }
+    // Carry the course along the curve of the ground.
+    bot.course.addScaledVector(up, -bot.course.dot(up)).normalize();
+    return !bot.resting;
   }
 
   function updatePracticeBots(dt) {
@@ -1818,30 +1954,51 @@ export function createObliterateArena({
           const spawn = physics.getSpawnForSlot(Math.floor(Math.random() * 8), 8);
           bot.position = [...spawn.position];
           bot.motion = { position: bot.position };
-          bot.hp = 100;
+          bot.fuel = FUEL_START;
           bot.mech = createTankMechanics({ ambientTempK: preset0.ambientTempK });
           bot.visual.setMechanics(bot.mech.parts);
           bot.alive = true;
           bot.visual.group.visible = true;
           bot.visual.group.position.set(spawn.position[0], spawn.position[1], spawn.position[2]);
-          bot.visual.updateNameplate(bot.callsign, 100, bot.shieldHp, bot.maxShieldHp);
+          bot.visual.updateNameplate(bot.callsign, bot.mech.parts, bot.shieldHp, bot.maxShieldHp);
         }
         continue;
       }
 
-      const machine = stepTankMechanics(bot.mech, dt, { gravityMS2: physics.getSurfaceGravity(), hasAtmosphere });
+      const wish = steerBot(bot, now);
+      const machine = stepTankMechanics(bot.mech, dt, {
+        throttle: wish ? 0.85 : 0, gravityMS2: physics.getSurfaceGravity(), hasAtmosphere, hasFuel: bot.fuel > 0,
+      });
+      bot.fuel = Math.max(0, bot.fuel - machine.fuelLeak);
       if (machine.cookOff) { damageBot(bot.id, 999, bot.id, "ammo"); continue; }
-      if (machine.fireDamage) bot.hp = Math.max(1, bot.hp - machine.fireDamage);
-      if (machine.repaired) bot.visual.setMechanics(bot.mech.parts);
-      bot.motion = physics.stepTank(bot.motion, dt, { hasChute: true });
+      if (machine.fireDamage) scorchTank(bot.mech, machine.fireDamage * 0.4);
+      if (bot.mech.lost) { damageBot(bot.id, 0, bot.id, "fire"); continue; }
+      if (machine.repaired) {
+        bot.visual.setMechanics(bot.mech.parts);
+        bot.visual.updateNameplate(bot.callsign, bot.mech.parts, bot.shieldHp, bot.maxShieldHp);
+      }
+      // The same drivetrain as the player's: a lost track drags it off course.
+      const heading = tmpVec.copy(bot.course).applyAxisAngle(plumb.fromArray(bot.position).normalize(), machine.pull * 0.55);
+      const drive = heading.multiplyScalar(machine.drive).toArray();
+      bot.motion = physics.stepTank(bot.motion, dt, { drive, hasChute: true });
+      bot.fuel = Math.max(0, bot.fuel - (bot.motion.distance || 0) * 1.15);
+      if (wish && !bot.motion.distance && machine.drive > 0.3) bot.courseUntilMs = 0;
       bot.position = bot.motion.position;
       bot.visual.setParachuteVisible(bot.motion.chute);
+      if (bot.motion.damage) damageBot(bot.id, bot.motion.damage, bot.id, "fall");
+      if (!bot.alive) continue;
       if (bot.motion.drowned) {
         damageBot(bot.id, 999, bot.id, "sea");
         continue;
       }
       bot.visual.group.position.set(bot.position[0], bot.position[1], bot.position[2]);
-      orientMeshOnWorld(bot.visual.group, bot.visual.group.position, topology, null, bot.movePhase * 0.25);
+      if (topology === "sphere") {
+        const frame = getWorldTangentFrame(bot.position, topology);
+        bot.yaw = Math.atan2(bot.course.dot(tmpVec.fromArray(frame.east)), bot.course.dot(tmpVec.fromArray(frame.north)));
+      }
+      orientMeshOnWorld(bot.visual.group, bot.visual.group.position, topology, null, bot.yaw || 0);
+      leanWithGround(bot.visual.group, bot.lean, dt);
+      if (bot.gunDir) bot.visual.aimBarrelLocal(tmpVec.copy(bot.gunDir).applyQuaternion(tmpQuat.copy(bot.visual.group.quaternion).invert()));
 
       // Fire when it's the bot's turn (Turn-Based) OR periodically (Real-Time)
       const isBotsTurn =
@@ -1852,12 +2009,13 @@ export function createObliterateArena({
       const shouldRealtimeFire =
         initialFiringMode === FIRING_MODES.REALTIME && now >= bot.nextFireMs;
 
-      if ((isBotsTurn || shouldRealtimeFire) && store.getState().gameStatus === "playing") {
+      if ((isBotsTurn || shouldRealtimeFire) && bot.mech.parts.gun > 0.05 && store.getState().gameStatus === "playing") {
         bot.nextFireMs = now + 3800 + Math.random() * 2500;
         const ord = computeBotShotOrder(bot);
         if (ord) {
           bot.visual.showQuip(pickTalkingTankQuip("fire"));
-          bot.visual.aimBarrelLocal(tmpVec.fromArray(ord.direction).applyQuaternion(tmpQuat.copy(bot.visual.group.quaternion).invert()));
+          bot.gunDir = new THREE.Vector3().fromArray(ord.direction);
+          bot.visual.aimBarrelLocal(tmpVec.copy(bot.gunDir).applyQuaternion(tmpQuat.copy(bot.visual.group.quaternion).invert()));
           awaitingSettlement = true;
           settleHoldS = 0;
           physics.spawnProjectile({
@@ -1881,7 +2039,10 @@ export function createObliterateArena({
   /** Pass a hit on to the machinery it can reach. */
   function hurtMechanics(visual, mech, damage, knockback, weaponId) {
     if (!(damage > 0)) return;
+    if (weaponId === "ammo") mech.lost = "AMMO EXPLODED";
+    else if (weaponId === "sea") mech.lost = "DROWNED";
     if (["fire", "ammo", "sea"].includes(weaponId)) return;
+    if (weaponId === "lava") { scorchTank(mech, damage); visual.setMechanics(mech.parts); return; }
     const dir = new THREE.Vector3(...(knockback || [0, 0, 0]));
     // Falls load the belly. Burning fuel lands on top.
     if (dir.lengthSq() < 1e-6) dir.set(0, weaponId === "fall" ? 1 : -1, 0);
@@ -2181,7 +2342,6 @@ export function createObliterateArena({
     orientMeshOnWorld(localVisual.group, localPos, topology, null, localYaw);
     leanWithGround(localVisual.group, localUp, dt);
     localVisual.setShieldVisual(st.shieldType, st.shieldHp);
-    localVisual.updateNameplate(st.callsign, st.hp, st.shieldHp, st.maxShieldHp);
   }
 
   function syncDynamicCombatVisuals(dt, timeSec, viewFrameBundle = null) {
@@ -2304,7 +2464,7 @@ export function createObliterateArena({
     if (puffNow) {
       const st = store.getState();
       if (st.alive) tankWear(localVisual, st.hp, localMech);
-      for (const bot of bots) if (bot.alive) tankWear(bot.visual, bot.hp, bot.mech);
+      for (const bot of bots) if (bot.alive) tankWear(bot.visual, bot.mech.frame * 100, bot.mech);
       for (const entry of remoteVisuals.values()) if (entry.alive) tankWear(entry.visual, 100, entry.mechanics);
     }
 
@@ -2407,7 +2567,7 @@ export function createObliterateArena({
             position: [localPos.x, localPos.y, localPos.z],
             normal: topology === "terrain" ? [0, 1, 0] : [localPos.x / localPos.length(), localPos.y / localPos.length(), localPos.z / localPos.length()],
             hp: 100,
-            fuel: 100,
+            fuel: st.maxFuel,
             slotIndex: slot.slotIndex,
           });
         }
@@ -2430,6 +2590,7 @@ export function createObliterateArena({
         stepRes = physics.step(PHYSICS_DT, { players: getSimPlayersList() });
         accumulatedTime -= PHYSICS_DT;
       }
+      followPointer(nowMs);
       updateBarrelAndAimArc();
       const simPlayers = getSimPlayersList();
 
@@ -2601,8 +2762,8 @@ export function createObliterateArena({
     // Look toward the horizon when close, so nearby action is seen from behind
     // the tank instead of straight down. Picking uses this same view.
     if (topology === "sphere") {
-      const near = 1 - THREE.MathUtils.smoothstep(camera.position.length(), 30, 48);
-      if (near > 0) camera.rotateX(near * 0.36);
+      const near = 1 - THREE.MathUtils.smoothstep(camera.position.length() - PLANET_RADIUS_M, 10, 34);
+      if (near > 0) camera.rotateX(near * 0.62);
     }
     blastFx.syncPlumes(physics.getBlastPlumes(), camera, groundColor);
     governor.sample((nowMs - previousMs) / 1000);
@@ -2617,7 +2778,7 @@ export function createObliterateArena({
       camera.position.z += Math.sin(timeSec * 67 + 2.6) * k;
       shakeIntensity *= Math.exp(-5.5 * dt);
     }
-    fillLight.position.copy(camera.position).setLength(40).addScaledVector(camera.up, 54);
+    fillLight.position.copy(camera.position).setLength(PLANET_RADIUS_M * 2).addScaledVector(camera.up, 110);
     // A machine without a GPU cannot afford full-screen passes.
     if (plainRender) renderer.render(scene, camera);
     else composer.render();
@@ -2631,7 +2792,7 @@ export function createObliterateArena({
     const previousDistance = defaultDistance();
     camera.aspect = w / h;
     if (topology === "sphere") {
-      controls.maxDistance = Math.max(120, defaultDistance() * 1.15);
+      controls.maxDistance = Math.max(PLANET_RADIUS_M * 5, defaultDistance() * 1.15);
       camera.position.setLength(camera.position.length() * defaultDistance() / previousDistance);
       controls.handleResize();
     }

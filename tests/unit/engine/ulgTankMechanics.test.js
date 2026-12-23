@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { burnLeakedFuel, detonateCharge } from "../../../src/engine/ulgEnergetics.js";
 import {
-  createTankMechanics, damageTankMechanics, decodeMechanics, encodeMechanics, gunState, stepTankMechanics,
+  createTankMechanics, damageTankMechanics, decodeMechanics, encodeMechanics, gunState, scorchTank, stepTankMechanics, tankLoss,
 } from "../../../src/engine/ulgTankMechanics.js";
 
 const run = (tank, seconds, input = { throttle: 1 }) => {
@@ -77,5 +77,41 @@ describe("ULG energetics", () => {
 
   it("does not burn leaked fuel in vacuum", () => {
     expect(JSON.stringify(burnLeakedFuel(1, true))).not.toBe(JSON.stringify(burnLeakedFuel(1, false)));
+  });
+});
+
+describe("losing a tank", () => {
+  it("takes a frame that is torn apart, not a number that runs out", () => {
+    const tank = createTankMechanics();
+    expect(tankLoss(tank)).toBeNull();
+    let hits = 0;
+    while (!tank.lost && hits < 10) { damageTankMechanics(tank, { dir: [0, 0, 1], damage: 60 }); hits += 1; }
+    expect(hits).toBeGreaterThan(1);
+    expect(hits).toBeLessThan(5);
+  });
+
+  it("holds longer when hit on the thick front plate than from behind", () => {
+    const [front, rear] = [[0, 0, -1], [0, 0, 1]].map((dir) => {
+      const tank = createTankMechanics();
+      damageTankMechanics(tank, { dir, damage: 60 });
+      return tank.frame;
+    });
+    expect(front).toBeGreaterThan(rear);
+  });
+
+  it("is abandoned once it can neither move nor shoot", () => {
+    const tank = createTankMechanics();
+    tank.parts.leftTrack = tank.parts.rightTrack = 0;
+    expect(tankLoss(tank)).toBeNull();
+    tank.parts.gun = 0;
+    expect(tankLoss(tank)).toBe("ABANDONED");
+  });
+
+  it("overheats in lava", () => {
+    const tank = createTankMechanics();
+    const before = tank.engineTempK;
+    scorchTank(tank, 10);
+    expect(tank.engineTempK).toBeGreaterThan(before);
+    expect(tank.parts.cooling).toBeLessThan(1);
   });
 });

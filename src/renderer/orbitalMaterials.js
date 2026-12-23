@@ -197,9 +197,9 @@ const biomeGLSL = /* glsl */ `
   // Gnomonic cube coordinates in meters. Neighboring faces agree on their edge.
   vec2 blockUv(vec3 n) {
     vec3 a = abs(n);
-    if (a.x > a.y && a.x > a.z) return n.yz / a.x * 20.;
-    if (a.y > a.z) return n.xz / a.y * 20.;
-    return n.xy / a.z * 20.;
+    if (a.x > a.y && a.x > a.z) return n.yz / a.x * 44.;
+    if (a.y > a.z) return n.xz / a.y * 44.;
+    return n.xy / a.z * 44.;
   }
   float dice(vec2 c) { return texture2D(field, (mod(c, 251.) + .5) / 256.).r; }
   float lineAt(float x, float w) { return 1. - smoothstep(w, w + .035, abs(x)); }
@@ -346,7 +346,7 @@ export function createCrustMaterial(preset, shared, { bump = true } = {}) {
         crustRadial = normalize(crustPos);
         vec3 face = normalize(crustNormal);
         float cliff = smoothstep(.10, .34, 1. - dot(face, crustRadial));
-        float alt = length(crustPos) - 20.;
+        float alt = length(crustPos) - 44.;
         vec3 col = vec3(.3);
         crustRough = .85; crustMetal = .04; crustGlow = vec3(0.);
         ground(crustPos, crustRadial, cliff, alt - vForm.x, col, crustRough, crustMetal, crustGlow);
@@ -369,7 +369,7 @@ export function createCrustMaterial(preset, shared, { bump = true } = {}) {
         float open = smoothstep(.55, 1., left * (.65 + vHeat.y * .6) + skin * .25);
         crustGlow += planck(min(kelvin, 6500.)) * mix(crack * .8 + .05, 1., open) * smoothstep(.02, .25, vHeat.y) * .75;
         crustRough = mix(crustRough, .38, vHeat.y * open);
-        float coast = 1. - smoothstep(0., .30, alt + 20. - shore);
+        float coast = 1. - smoothstep(0., .30, alt + 44. - shore);
         col = mix(col, col * .45 + vec3(.05, .045, .035), coast * .7);
         crustRough = mix(crustRough, .35, coast);
         col *= 1. - vForm.y * .45;

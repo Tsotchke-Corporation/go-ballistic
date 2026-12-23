@@ -83,6 +83,7 @@ function App() {
   const alive = useGameStore((s) => s.alive);
   const respawnCountdownS = useGameStore((s) => s.respawnCountdownS);
   const fuel = useGameStore((s) => s.fuel);
+  const maxFuel = useGameStore((s) => s.maxFuel);
   const fuelUsed = useGameStore((s) => s.fuelUsed);
   const isFuelCritical = useGameStore((s) => s.isFuelCritical);
   const getElapsedTime = useGameStore((s) => s.getElapsedTime);
@@ -216,7 +217,7 @@ function App() {
       onContextLost: () => setContextLosses((n) => n + 1),
       onAimTargetChange: (lock) => {
         setAimLockInfo(lock);
-        if (lock) {
+        if (lock && !lock.following) {
           setLiveStatusMsg(
             lock.capped
               ? `Aimed at max capped power ${lock.velocity}%, elevation ${lock.angle} degrees, azimuth ${lock.heading} degrees`
@@ -566,7 +567,7 @@ function App() {
   const activeWeaponSpec = getWeaponSpec(currentWeapon);
   const activeAmmo = activeWeaponSpec.infinite ? "∞" : (inventory.weapons[activeWeaponSpec.id] || 0);
   const maxVelCap = getMaxVelocityCap();
-  const fuelPct = Math.max(0, Math.min(100, fuel));
+  const fuelPct = Math.max(0, Math.min(100, (fuel / maxFuel) * 100));
   const hpPct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
   const shieldPct = maxShieldHp > 0 ? Math.max(0, Math.min(100, (shieldHp / maxShieldHp) * 100)) : 0;
 
@@ -655,14 +656,14 @@ function App() {
         <div className={`hud-bar-group ${isFuelCritical() ? "fuel-critical" : ""}`}>
           <div className="hud-bar-label">
             <span>Fuel</span>
-            <span>{Math.floor(fuel)}%</span>
+            <span>{Math.floor(fuel)} L</span>
           </div>
           <div className="hud-bar-track">
             <div
               className="hud-bar-fill"
               style={{
                 width: `${fuelPct}%`,
-                background: isFuelCritical() ? "#ff3333" : fuel < 45 ? "#ffaa00" : "#22d3ee",
+                background: isFuelCritical() ? "#ff3333" : fuelPct < 45 ? "#ffaa00" : "#22d3ee",
               }}
             />
           </div>
@@ -706,7 +707,7 @@ function App() {
               if (useGameStore.getState().useFuelCanister()) audio.playSFX("hit", { volume: 0.2 });
             }}
             aria-label="Refill fuel"
-            title="Refill +60 Fuel"
+            title="Refill +240 Fuel"
           >
             <Icon name="fuel" /> {fuelCanStock}
           </button>

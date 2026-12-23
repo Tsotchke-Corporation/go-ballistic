@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { box, createKit, drum, profile } from "./modelKit.js";
+import { TANK_PARTS } from "../engine/ulgTankMechanics.js";
 import { createNameplateSprite, createSpeechBubbleSprite } from "./proceduralVisuals.js";
 
 const LINKS = 34;
@@ -283,11 +284,14 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
       shieldLevel = hp || 0;
     },
     setParachuteVisible(visible) { chute.visible = Boolean(visible); },
-    updateNameplate(name, hp, shieldHp, maxShieldHp) {
-      const key = `${name}|${Math.ceil(hp)}|${Math.ceil(shieldHp || 0)}|${maxShieldHp}`;
+    updateNameplate(name, parts, shieldHp, maxShieldHp) {
+      if (!nameplate) return;
+      const broken = Object.keys(TANK_PARTS).filter((id) => parts?.[id] <= 0.02).map((id) => TANK_PARTS[id].label);
+      const share = maxShieldHp > 0 ? Math.max(0, shieldHp || 0) / maxShieldHp : 0;
+      const key = `${name}|${broken}|${share.toFixed(2)}`;
       if (key === plateKey) return;
       plateKey = key;
-      nameplate?.redraw(name, hp, shieldHp, maxShieldHp);
+      nameplate.redraw(name, broken, share);
     },
     showQuip(text, durationMs = 3400) {
       speech.setQuip(text);

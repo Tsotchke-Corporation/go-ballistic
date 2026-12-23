@@ -350,3 +350,65 @@ export function solveUlgAimForTarget({
     evaluations,
   };
 }
+
+/** Forecast length that covers a long lob in the world's own gravity. */
+export const forecastSamples = (engine) => Math.min(260, Math.ceil(120 * Math.sqrt(12 / engine.getSurfaceGravity())));
+
+/**
+ * Quick aim for a gun that follows the pointer. Starts from the last answer and
+ * corrects bearing and power by the miss distance, a handful of flights in all.
+ * Steeper arcs are tried only when something stands in the way.
+ */
+export function trackUlgAim({
+  engine, origin, targetPoint, weaponId = "missile", maxVelocityPct = 100, shooterId = "local",
+  homing = false, players = [], previous = null, samples = forecastSamples(engine),
+}) {
+  const weapon = getWeaponSpec(weaponId);
+  const bearing = computeInitialBearingDeg(origin, targetPoint, "sphere", previous?.heading ?? 0);
+  const done = (heading, angle, velocity, errorM, contact) => ({
+    heading: Math.round(wrapHeadingDeg(heading)) % 360, angle: Math.round(angle), velocity: Math.round(velocity),
+    targetPoint: [...targetPoint], errorM, contact, reachable: contact && errorM <= 3.5,
+    capped: errorM > 3.5 && velocity >= maxVelocityPct - 0.5,
+  });
+  if (weapon.behavior === "laser") {
+    const raw = directionToAimAngles(origin, targetPoint.map((v, i) => v - origin[i]));
+    return done(raw.headingDeg, raw.angleDeg, previous?.velocity ?? 60, 0, true);
+  }
+  // Bearing and arc length as a flat vector, so a miss can be added to the aim.
+  const n = normalize3(origin);
+  const flat = (p) => {
+    const arc = Math.acos(clamp(dot3(n, normalize3(p)), -1, 1));
+    const h = (computeInitialBearingDeg(origin, p, "sphere", bearing) * Math.PI) / 180;
+    return [arc * Math.cos(h), arc * Math.sin(h)];
+  };
+  const goal = flat(targetPoint);
+  let best = null;
+  for (const angle of [30, 52]) {
+    const s = Math.sin((angle * Math.PI) / 180), c = Math.cos((angle * Math.PI) / 180);
+    const near = previous?.targetPoint && previous.angle === angle && dist3(previous.targetPoint, targetPoint) < 3;
+    const aim = near && previous.aim ? [...previous.aim] : [...goal];
+    for (let i = 0; i < 5; i += 1) {
+      const arc = clamp(Math.hypot(...aim), 0.02, 3);
+      const heading = (Math.atan2(aim[1], aim[0]) * 180) / Math.PI;
+      // Exact range of a free orbit between two points at the same height.
+      const t = Math.tan(arc / 2);
+      const speed = Math.sqrt(t / (s * c + t * c * c));
+      const velocity = clamp(((speed - 0.28) / 0.96) * 100, 10, maxVelocityPct);
+      const { points, contact } = engine.predictTrajectory({
+        origin, direction: computeLaunchDirection(origin, angle, heading, null, "sphere"),
+        velocityPct: velocity, shooterId, weaponId, homing, players, samples,
+      });
+      const end = points[points.length - 1];
+      const errorM = dist3(end, targetPoint) + (contact ? 0 : 20);
+      if (!best || errorM < best.errorM) best = { heading, angle, velocity, errorM, contact, aim: [...aim] };
+      if (errorM < 0.7) break;
+      const got = flat(end);
+      aim[0] += (goal[0] - got[0]) * 0.75;
+      aim[1] += (goal[1] - got[1]) * 0.75;
+    }
+    if (best.errorM < 2.5) break;
+  }
+  const result = done(best.heading, best.angle, best.velocity, best.errorM, best.contact);
+  result.aim = best.aim;
+  return result;
+}

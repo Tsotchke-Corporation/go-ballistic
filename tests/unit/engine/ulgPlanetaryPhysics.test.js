@@ -83,8 +83,8 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     });
 
     const beforeRadius = engine.sampleSurfaceAtDirection([0, 0, 1]).groundRadius;
-    expect(beforeRadius).toBeGreaterThan(PLANET_RADIUS_M - 2.0);
-    expect(beforeRadius).toBeLessThan(PLANET_RADIUS_M + 2.5);
+    expect(beforeRadius).toBeGreaterThan(PLANET_RADIUS_M - 6);
+    expect(beforeRadius).toBeLessThan(PLANET_RADIUS_M + 14);
 
     const proj = engine.spawnProjectile({
       shooterId: "pilot-1",
@@ -306,9 +306,9 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     ];
     const tLen = Math.hypot(t[0], t[1], t[2]) || 1;
     const offsetDir = [
-      outpost.dir[0] + (t[0] / tLen) * 0.16,
-      outpost.dir[1] + (t[1] / tLen) * 0.16,
-      outpost.dir[2] + (t[2] / tLen) * 0.16,
+      outpost.dir[0] + (t[0] / tLen) * (3.2 / PLANET_RADIUS_M),
+      outpost.dir[1] + (t[1] / tLen) * (3.2 / PLANET_RADIUS_M),
+      outpost.dir[2] + (t[2] / tLen) * (3.2 / PLANET_RADIUS_M),
     ];
     mars.applyCraterStamp({
       id: "mars-slope-crater",

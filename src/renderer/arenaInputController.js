@@ -103,6 +103,7 @@ export function createArenaPointerController({
   domElement,
   onTapPick = null,
   onOrbitStateChange = null,
+  onHover = null,
   win = typeof window !== "undefined" ? window : null,
 } = {}) {
   if (!domElement) {
@@ -159,6 +160,13 @@ export function createArenaPointerController({
 
   const handlePointerMove = (e) => {
     const rec = activePointers.get(e.pointerId);
+    // A mouse with no button held points the gun.
+    if (!rec && e.pointerType === "mouse" && !e.buttons && onHover) {
+      const rect = domElement.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        onHover({ ndcX: ((e.clientX - rect.left) / rect.width) * 2 - 1, ndcY: 1 - ((e.clientY - rect.top) / rect.height) * 2 });
+      }
+    }
     if (!rec) return;
     const travel = Math.hypot(e.clientX - rec.startX, e.clientY - rec.startY);
     if (travel > rec.maxTravel) rec.maxTravel = travel;

@@ -21,6 +21,8 @@
  *    repulsion, Heat Guidance homing, Shield absorption, Falling Tanks & Parachutes!
  */
 
+import { PLANET_RADIUS_M, getTectonics } from "./ulgTectonics.js";
+import { createVolcanism } from "./ulgVolcanism.js";
 import { createStructureSolver, encodeCells, erectStructure, standingHeight, toWorld } from "./ulgStructures.js";
 import {
   DEFAULT_IRON_ROW,
@@ -70,7 +72,7 @@ import {
   solveUlgLaserAblation,
 } from "./ulgMpmBlastEngine.js";
 
-export const PLANET_RADIUS_M = 20.0;
+export { PLANET_RADIUS_M };
 export const TERRAIN_HALF_SPAN_M = 46.0;
 export const TANK_RADIUS_M = 1.15;
 export const TARGET_RADIUS_M = 1.25;
@@ -155,144 +157,9 @@ function fbm2D(x, z, seed, octaves = 4) {
   return total / Math.max(1e-6, norm);
 }
 
-/** Smooth deterministic 3D value noise for seamless 360° spherical planet relief */
-function hash3i(ix, iy, iz, seed) {
-  let n =
-    (Math.imul(ix, 374761393) +
-      Math.imul(iy, 668265263) +
-      Math.imul(iz, 2147483647) +
-      Math.imul(seed, 1442695041)) |
-    0;
-  n = Math.imul(n ^ (n >>> 13), 1274126177);
-  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
-}
-
-function smoothNoise3D(x, y, z, seed) {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const iz = Math.floor(z);
-  const fx = x - ix;
-  const fy = y - iy;
-  const fz = z - iz;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uy = fy * fy * (3 - 2 * fy);
-  const uz = fz * fz * (3 - 2 * fz);
-
-  const n000 = hash3i(ix, iy, iz, seed);
-  const n100 = hash3i(ix + 1, iy, iz, seed);
-  const n010 = hash3i(ix, iy + 1, iz, seed);
-  const n110 = hash3i(ix + 1, iy + 1, iz, seed);
-  const n001 = hash3i(ix, iy, iz + 1, seed);
-  const n101 = hash3i(ix + 1, iy, iz + 1, seed);
-  const n011 = hash3i(ix, iy + 1, iz + 1, seed);
-  const n111 = hash3i(ix + 1, iy + 1, iz + 1, seed);
-
-  const x00 = n000 * (1 - ux) + n100 * ux;
-  const x10 = n010 * (1 - ux) + n110 * ux;
-  const x01 = n001 * (1 - ux) + n101 * ux;
-  const x11 = n011 * (1 - ux) + n111 * ux;
-
-  const y0 = x00 * (1 - uy) + x10 * uy;
-  const y1 = x01 * (1 - uy) + x11 * uy;
-  return y0 * (1 - uz) + y1 * uz;
-}
-
-function fbm3D(x, y, z, seed, octaves = 3) {
-  let total = 0;
-  let amp = 0.5;
-  let freq = 1.0;
-  let norm = 0;
-  for (let i = 0; i < octaves; i += 1) {
-    total += smoothNoise3D(x * freq, y * freq, z * freq, seed + i * 131) * amp;
-    norm += amp;
-    amp *= 0.5;
-    freq *= 2.03;
-  }
-  return total / Math.max(1e-6, norm);
-}
-
-/**
- * Compute seamless 360° miniature-globe base crust radius at unit direction `dir`.
- * Gives each of the 8 tiny planets distinct continents, mountain ridges, stepped
- * steel decks, canyons, or ocean/slag basins around `PLANET_RADIUS_M = 20.0`.
- */
+/** Undisturbed ground radius at a unit direction. See ulgTectonics.js. */
 export function sampleBaseSphereRadius(dir, biome = "city", seed = 20261222) {
-  const n = normalize3(dir);
-  const nx = n[0];
-  const ny = n[1];
-  const nz = n[2];
-
-  if (biome === "city") {
-    // Urban cyber-continents separated by twilight harbor bays (~72% dry land)
-    const cont = fbm3D(nx * 1.9 + 3.1, ny * 1.9 - 1.7, nz * 1.9 + 2.4, seed, 3);
-    if (cont < 0.42) {
-      const depth = (0.42 - cont) / 0.42;
-      return PLANET_RADIUS_M - 0.72 - depth * 1.05;
-    }
-    const land = (cont - 0.42) / 0.58;
-    const terraced = Math.round(land * 4) / 4;
-    return PLANET_RADIUS_M + 0.08 + terraced * 0.95 + land * 0.35;
-  }
-
-  if (biome === "alpine") {
-    // Dramatic 360° snow-capped alpine peaks, rolling highland ridges & fjord seas
-    const cont = fbm3D(nx * 1.75 - 2.3, ny * 1.75 + 4.1, nz * 1.75 - 1.2, seed, 3);
-    if (cont < 0.4) {
-      const depth = (0.4 - cont) / 0.4;
-      return PLANET_RADIUS_M - 0.65 - depth * 1.15;
-    }
-    const ridgeRaw = 1.0 - Math.abs(fbm3D(nx * 3.1 + 5.2, ny * 3.1 - 3.8, nz * 3.1 + 1.9, seed + 55, 3) * 2 - 1);
-    const peaks = Math.pow(clamp(ridgeRaw, 0, 1), 1.65) * 2.45;
-    const land = (cont - 0.4) / 0.6;
-    return PLANET_RADIUS_M - 0.1 + land * 0.85 + peaks;
-  }
-
-  if (biome === "foundry") {
-    // Stepped armored steel foundry plates suspended over glowing molten-slag trenches
-    const plate = fbm3D(nx * 2.1 + 1.4, ny * 2.1 + 2.8, nz * 2.1 - 3.3, seed, 3);
-    if (plate < 0.41) {
-      const depth = (0.41 - plate) / 0.41;
-      return PLANET_RADIUS_M - 0.68 - depth * 0.95;
-    }
-    const tier = Math.round(((plate - 0.41) / 0.59) * 4) / 4;
-    return PLANET_RADIUS_M + 0.05 + tier * 1.35;
-  }
-
-  if (biome === "mars") {
-    // Martian mesas & deep Valles canyon rifts
-    const mesa = fbm3D(nx * 2.2 - 4.0, ny * 2.2 + 1.5, nz * 2.2 + 3.7, seed, 3);
-    const canyon = Math.abs(fbm3D(nx * 2.8 + 2.0, ny * 2.8 - 2.0, nz * 2.8, seed + 71, 2) * 2 - 1);
-    const rift = canyon < 0.18 ? -((0.18 - canyon) / 0.18) * 1.25 : 0;
-    return PLANET_RADIUS_M - 0.45 + mesa * 1.65 + rift;
-  }
-
-  if (biome === "ice") {
-    // Fractured Europa ice plates with pressure ridges above subsurface cryo-sea
-    const plate = fbm3D(nx * 2.3 + 6.1, ny * 2.3 - 4.4, nz * 2.3 + 1.3, seed, 3);
-    const ridge = 1.0 - Math.abs(fbm3D(nx * 3.6 - 1.1, ny * 3.6 + 2.2, nz * 3.6 - 2.9, seed + 89, 2) * 2 - 1);
-    return PLANET_RADIUS_M - 0.55 + plate * 1.15 + Math.pow(ridge, 2.2) * 0.65;
-  }
-
-  if (biome === "volcanic") {
-    // Basalt volcanic calderas with glowing magma basins
-    const raw = fbm3D(nx * 2.25 + 2.7, ny * 2.25 - 3.1, nz * 2.25 + 5.0, seed, 3);
-    if (raw < 0.39) {
-      const depth = (0.39 - raw) / 0.39;
-      return PLANET_RADIUS_M - 0.72 - depth * 0.9;
-    }
-    const peak = Math.pow((raw - 0.39) / 0.61, 1.2) * 1.85;
-    return PLANET_RADIUS_M - 0.08 + peak;
-  }
-
-  if (biome === "lunar") {
-    // Rolling ancient lunar highlands & soft mare basins
-    const mare = fbm3D(nx * 1.85 - 1.5, ny * 1.85 + 3.2, nz * 1.85 - 2.6, seed, 3);
-    return PLANET_RADIUS_M - 0.6 + mare * 1.4;
-  }
-
-  // Default / Obsidian Iron: faceted dark gunmetal tectonic ridges
-  const tech = fbm3D(nx * 2.3 + 1.1, ny * 2.3 - 2.2, nz * 2.3 + 3.3, seed, 3);
-  return PLANET_RADIUS_M - 0.55 + tech * 1.45;
+  return PLANET_RADIUS_M + getTectonics(biome, seed).sample(normalize3(dir)).height;
 }
 
 /** Map a 3D point or unit direction to one of 8 canonical sector IDs (`sector:0..7`) */
@@ -478,6 +345,8 @@ export function createUlgPlanetaryEngine({
   onImpact = null,
   onTargetDestroyed = null,
   onFuelPodCollected = null,
+  onEruption = null,
+  worldClock = null,
   onBuildingDamaged = null,
   onBuildingBroken = null,
   onDebrisHit = null,
@@ -577,6 +446,25 @@ export function createUlgPlanetaryEngine({
     onDebrisHit: (hit) => onDebrisHit?.(hit),
   });
 
+  const volcanoes = () => (topology === "sphere" ? getTectonics(preset.biome, matchSeed).volcanoes : []);
+  const volcanism = createVolcanism({
+    getVolcanoes: volcanoes,
+    getSurfaceGravity: () => getSurfaceGravity(),
+    sampleGround: (p) => sampleSurfaceAtDirection(p).groundRadius,
+    getMelt: () => material,
+    isAirless: () => !(preset.maxWindMS > 0),
+    clock: worldClock,
+    onLanding: (bomb) => {
+      if (bomb.melt === "brine" || napalmPools.length > 26) return;
+      napalmPools.push({
+        id: `lava-${bomb.id}`, natural: true, shooterId: "volcano", weaponId: "lava",
+        pos: projectToSurface(bomb.pos, 0.3, { includeBuildings: false }).position,
+        vel: bomb.vel.map((v) => v * 0.06), ageS: 0, maxLifeS: 2.5 + bomb.radiusM * 5,
+        tempK: bomb.tempK, dps: 16, radiusM: 0.5 + bomb.radiusM * 1.7, colorHex: 0xff5a14,
+      });
+    },
+  });
+
   function getSurfaceGravity() {
     return BASE_SURFACE_GRAVITY * (preset.gravityMultiplier || 1.0);
   }
@@ -653,7 +541,7 @@ export function createUlgPlanetaryEngine({
     const groundRadius = clamp(
       baseRadius + heightDelta,
       PLANET_RADIUS_M * 0.56,
-      PLANET_RADIUS_M + 8.5,
+      PLANET_RADIUS_M + 16,
     );
     let surfaceRadius = groundRadius;
     let buildingId = null;
@@ -763,7 +651,7 @@ export function createUlgPlanetaryEngine({
 
     const halfDiag = Math.hypot(width * 0.5, depth * 0.5);
     const sagitta = minR - Math.sqrt(Math.max(1.0, minR * minR - halfDiag * halfDiag));
-    const baseRadius = clamp(minR - sagitta - 0.38, PLANET_RADIUS_M * 0.45, PLANET_RADIUS_M + 7.5);
+    const baseRadius = clamp(minR - sagitta - 0.38, PLANET_RADIUS_M * 0.45, PLANET_RADIUS_M + 15);
     const normal = sampleSurfaceNormalAtDirection(n, Math.max(0.9, Math.min(width, depth) * 0.5));
     return { baseRadius, normal };
   }
@@ -903,6 +791,22 @@ export function createUlgPlanetaryEngine({
     };
   }
 
+  /** Level ground away from volcanoes, for buildings, spawns and supplies. */
+  function isBuildable(dir, reachM = 2, limitM = 1.1) {
+    if (volcanoes().some((v) => dot3(v.dir, dir) > v.cos)) return false;
+    const n = normalize3(dir);
+    const side = normalize3(cross3(n, Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0]));
+    const ahead = cross3(n, side);
+    let lo = Infinity, hi = -Infinity;
+    for (const [a, b] of [[0, 0], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const k = reachM / PLANET_RADIUS_M;
+      const h = sampleSurfaceAtDirection(n.map((v, i) => v + (side[i] * a + ahead[i] * b) * k)).groundRadius;
+      lo = Math.min(lo, h);
+      hi = Math.max(hi, h);
+    }
+    return hi - lo < limitM;
+  }
+
   /**
    * Generate deterministic destructible 3D city skyscrapers, alpine watchtowers,
    * industrial foundry silos, or planetary outpost domes!
@@ -1009,11 +913,12 @@ export function createUlgPlanetaryEngine({
       const tryPlaceAtDir = (dir, minSpacingPad, requireDryLand) => {
         const groundR = sampleSurfaceAtDirection(dir).groundRadius;
         if (requireDryLand && seaMinR > 0 && groundR < seaMinR) return false;
+        if (requireDryLand && !isBuildable(dir)) return false;
 
         const width =
-          preset.biome === "city" ? 2.0 + rng() * 1.15 : 2.0 + rng() * 0.95;
+          preset.biome === "city" ? 2.1 + rng() * 1.2 : 2.1 + rng();
         const depth =
-          preset.biome === "city" ? 2.0 + rng() * 1.15 : 2.0 + rng() * 0.95;
+          preset.biome === "city" ? 2.1 + rng() * 1.2 : 2.1 + rng();
 
         const overlap = buildings.some((b) => {
           const cosA = clamp(dot3(b.dir, dir), -1, 1);
@@ -1024,11 +929,11 @@ export function createUlgPlanetaryEngine({
 
         const floors =
           preset.biome === "city"
-            ? 2 + Math.floor(rng() * 5) // 2..6 story radial cyber-skyscrapers!
+            ? 3 + Math.floor(rng() ** 1.4 * 6) // 3..8 story radial cyber-skyscrapers!
             : preset.biome === "foundry"
               ? 2 + Math.floor(rng() * 4)
               : 2 + Math.floor(rng() * 3);
-        const floorHeight = preset.biome === "city" ? 1.45 : preset.biome === "foundry" ? 1.38 : 1.32;
+        const floorHeight = preset.biome === "city" ? 1.6 : 1.5;
         const seat = computeSphereBuildingSeat(dir, width, depth);
         const ref = Math.abs(dir[1]) > 0.92 ? [1, 0, 0] : [0, 1, 0];
         const forward = normalize3(cross3(ref, dir));
@@ -1292,6 +1197,7 @@ export function createUlgPlanetaryEngine({
     updateDbspSectorSet([sectorId]);
 
     structures.wakeNear(worldPos, stamp.radiusM * 1.8);
+    if (!stamp.quiet) for (const volcanoId of volcanism.trigger(worldPos, stamp.radiusM, simTimeS)) onEruption?.({ volcanoId, shooterId: stamp.shooterId });
     if (stamp.quiet) return stamp;
 
     // Launch active-zone ULG 2.0 MLS-MPM continuum cloud & Helmholtz shockwave front!
@@ -1782,6 +1688,7 @@ export function createUlgPlanetaryEngine({
         Math.sin(phi) * Math.sin(theta),
       ]);
       if (seaMinR <= 0 || sampleSurfaceAtDirection(dir).groundRadius >= seaMinR) {
+        if (attempt < 16 && !isBuildable(dir)) continue;
         return dir;
       }
     }
@@ -1836,7 +1743,7 @@ export function createUlgPlanetaryEngine({
         id: `fuel-${i + 1}`,
         dir,
         position: projected.position,
-        fuelAmount: 35,
+        fuelAmount: 140,
         active: true,
         respawnAtS: 0,
       });
@@ -1886,10 +1793,15 @@ export function createUlgPlanetaryEngine({
     // On spherical city planets, perch commanders on well-spaced radial skyscraper rooftops!
     const sphereRooftops = buildings.filter((b) => b.topology === "sphere" && b.intactFloors > 0);
     if (preset.biome === "city" && sphereRooftops.length >= 2) {
-      const idx =
-        (((Math.trunc(slotIndex) * 3) % sphereRooftops.length) + sphereRooftops.length) %
-        sphereRooftops.length;
-      const pick = sphereRooftops[idx];
+      // Hand out roofs greedily, each next to its own evenly spaced slot.
+      const free = [...sphereRooftops];
+      let pick = free[0];
+      const wanted = ((Math.trunc(slotIndex) % totalSlots) + totalSlots) % totalSlots;
+      for (let slot = 0; slot <= wanted && free.length; slot += 1) {
+        const at = getFibonacciSpawnDirection(slot, totalSlots);
+        pick = free.reduce((best, b) => (dot3(b.dir, at) > dot3(best.dir, at) ? b : best));
+        free.splice(free.indexOf(pick), 1);
+      }
       const proj = projectToSurface(pick.dir, TANK_RADIUS_M, { includeBuildings: true });
       return { position: proj.position, normal: pick.dir, dir: pick.dir };
     }
@@ -1898,14 +1810,14 @@ export function createUlgPlanetaryEngine({
     const seaMinR = Number.isFinite(preset.seaRadius) ? preset.seaRadius + 0.35 : 0;
     const baseDir = getFibonacciSpawnDirection(slotIndex, totalSlots);
     let chosenDir = baseDir;
-    if (seaMinR > 0 && sampleSurfaceAtDirection(baseDir).groundRadius < seaMinR) {
-      const candidates = Math.max(totalSlots * 4, 32);
-      for (let stepIdx = 1; stepIdx < candidates; stepIdx += 1) {
-        const cand = getFibonacciSpawnDirection(slotIndex * 4 + stepIdx, candidates);
-        if (sampleSurfaceAtDirection(cand).groundRadius >= seaMinR) {
-          chosenDir = cand;
-          break;
-        }
+    const fits = (dir) => sampleSurfaceAtDirection(dir).groundRadius >= seaMinR && isBuildable(dir, 1.5, 0.9);
+    if (!fits(baseDir)) {
+      // The nearest good ground, so slots keep their distance from each other.
+      let best = -2;
+      for (let i = 0; i < 260; i += 1) {
+        const cand = getFibonacciSpawnDirection(i, 260);
+        const near = dot3(cand, baseDir);
+        if (near > best && fits(cand)) { best = near; chosenDir = cand; }
       }
     }
     const proj = projectToSurface(chosenDir, TANK_RADIUS_M, { includeBuildings: true });
@@ -1962,7 +1874,7 @@ export function createUlgPlanetaryEngine({
 
   function shouldSplit(proj) {
     const radialVel = topology === "terrain" ? proj.vel[1] : dot3(proj.vel, normalize3(proj.pos));
-    return (proj.ageS >= 0.45 && radialVel <= 0.6) || proj.ageS >= 1.15;
+    return (proj.ageS >= 0.45 && radialVel <= 0.6) || proj.ageS >= 1.7;
   }
 
   function advanceInWorld(pos, vel, dt) {
@@ -2092,6 +2004,7 @@ export function createUlgPlanetaryEngine({
       }
     } else {
       const r = len3(nx, ny, nz);
+      if (r > PLANET_RADIUS_M + 24) return { hitSurface, hitEntity, impactPos };
       const dir = normalize3([nx, ny, nz]);
       const surf = sampleSurfaceAtDirection(dir);
       if (r <= surf.radius + 0.42) {
@@ -2362,8 +2275,8 @@ export function createUlgPlanetaryEngine({
           ? Math.abs(nx) > TERRAIN_HALF_SPAN_M * 1.45 ||
             Math.abs(nz) > TERRAIN_HALF_SPAN_M * 1.45 ||
             ny < (preset.seaLevelY ?? -4.2) - 4.0
-          : len3(nx, ny, nz) > 170;
-      if (outOfBounds || proj.ageS > 24) {
+          : len3(nx, ny, nz) > PLANET_RADIUS_M * 8;
+      if (outOfBounds || proj.ageS > 34) {
         proj.alive = false;
         projectiles.splice(i, 1);
         continue;
@@ -2425,6 +2338,8 @@ export function createUlgPlanetaryEngine({
       }
     }
 
+    volcanism.step(dt, simTimeS);
+
     // 6. Advance active-zone ULG 2.0 MLS-MPM continuum blast cloud & Helmholtz shock fronts
     mpmBlast.step(dt, {
       sampleGroundRadius: (d) =>
@@ -2455,7 +2370,7 @@ export function createUlgPlanetaryEngine({
       activeNapalm: napalmPools.length,
       activeEjecta: mpmCount,
       activeShockFronts: shockCount,
-      isSettled: projectiles.length === 0 && napalmPools.length === 0 && laserBeams.length === 0
+      isSettled: projectiles.length === 0 && !napalmPools.some((pool) => !pool.natural) && laserBeams.length === 0
         && !structures.isMoving(),
     };
   }
@@ -2634,6 +2549,7 @@ export function createUlgPlanetaryEngine({
     projectiles.length = 0;
     napalmPools.length = 0;
     laserBeams.length = 0;
+    volcanism.clear();
     mpmBlast.reset(preset.ambientTempK);
     activeSectorZSet = zsetEmpty();
     lastSectorDelta = zsetEmpty();
@@ -2658,7 +2574,7 @@ export function createUlgPlanetaryEngine({
     } else {
       targets.length = 0;
     }
-    generateFuelPods(gameMode === "pvp" ? 5 : 3, matchSeed);
+    generateFuelPods(gameMode === "pvp" ? 9 : 7, matchSeed);
   }
 
   function getTelemetry() {
@@ -2715,7 +2631,7 @@ export function createUlgPlanetaryEngine({
   if (gameMode === "solo" || gameMode === "coop") {
     generateTargets(targetCount, matchSeed);
   }
-  generateFuelPods(gameMode === "pvp" ? 5 : 3, matchSeed);
+  generateFuelPods(gameMode === "pvp" ? 9 : 7, matchSeed);
 
   return {
     getPlanetId: () => activePlanetId,
@@ -2744,6 +2660,9 @@ export function createUlgPlanetaryEngine({
     getBlastPlumes: () => mpmBlast.getPlumes(),
     setBlastDetail: (scale) => mpmBlast.setDetail(scale),
     getSimTimeS: () => simTimeS,
+    getTectonics: () => getTectonics(preset.biome, matchSeed),
+    getVolcanoes: () => volcanoes().map((v) => ({ ...v, activity: volcanism.getActivity(v.id), pressure: volcanism.getPressure(v.id) })),
+    getLavaBombs: () => volcanism.getBombs(),
     getThermalCoolingRate,
     getMpmStats: () => mpmBlast.getStats(),
     getTargets: () => targets,
@@ -2754,6 +2673,7 @@ export function createUlgPlanetaryEngine({
     sampleSurfaceNormalAtDirection,
     sampleTerrainAtXZ,
     projectToSurface,
+    hitsStructure: (p) => Boolean(structures.hitTest(p)),
     getSpawnForSlot,
     applyCraterStamp,
     applyBuildingStateList,

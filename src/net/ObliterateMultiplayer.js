@@ -14,6 +14,7 @@
  * rotation, destructible building collapses, shield states, and Talking Tanks quips!
  */
 
+import { FUEL_START } from "../constants/gameplay.js";
 import {
   NodeKernel,
   ReservationLedger,
@@ -464,7 +465,7 @@ export function createObliterateMultiplayer({
     maxShieldHp: 0,
     parachuteOpen: false,
     alive: true,
-    fuel: 100,
+    fuel: FUEL_START,
     cash: 3500,
     kills: 0,
     deaths: 0,
@@ -709,7 +710,7 @@ export function createObliterateMultiplayer({
       maxShieldHp: Number.isFinite(incomingPose.maxShieldHp) ? incomingPose.maxShieldHp : (prev.maxShieldHp ?? 0),
       parachuteOpen: incomingPose.parachuteOpen !== undefined ? Boolean(incomingPose.parachuteOpen) : Boolean(prev.parachuteOpen),
       alive: incomingPose.alive !== undefined ? Boolean(incomingPose.alive) : (prev.alive ?? true),
-      fuel: Number.isFinite(incomingPose.fuel) ? incomingPose.fuel : (prev.fuel ?? 100),
+      fuel: Number.isFinite(incomingPose.fuel) ? incomingPose.fuel : (prev.fuel ?? FUEL_START),
       cash: Number.isFinite(incomingPose.cash) ? incomingPose.cash : (prev.cash ?? 3500),
       kills: Number.isFinite(incomingPose.kills) ? incomingPose.kills : (prev.kills ?? 0),
       deaths: Number.isFinite(incomingPose.deaths) ? incomingPose.deaths : (prev.deaths ?? 0),
@@ -896,7 +897,7 @@ export function createObliterateMultiplayer({
         position: msg.position,
         normal: msg.normal,
         hp: msg.hp ?? 100,
-        fuel: msg.fuel ?? 100,
+        fuel: msg.fuel ?? FUEL_START,
         alive: true,
         spawnSlotIndex: msg.spawnSlotIndex,
       });
@@ -1406,7 +1407,7 @@ export function createObliterateMultiplayer({
     );
   }
 
-  function broadcastRespawn({ position, normal, hp = 100, fuel = 100, slotIndex = spawnSlotIndex }) {
+  function broadcastRespawn({ position, normal, hp = 100, fuel = FUEL_START, slotIndex = spawnSlotIndex }) {
     updateLocalPose({ position, normal, hp, fuel, alive: true, spawnSlotIndex: slotIndex });
     return sendPacket(
       {
@@ -1426,7 +1427,7 @@ export function createObliterateMultiplayer({
     return sendPacket({ type: "target-destroyed", targetId, shooterId }, { reliable: true });
   }
 
-  function broadcastFuelPickup({ podId, playerId = selfId, fuelAmount = 35 }) {
+  function broadcastFuelPickup({ podId, playerId = selfId, fuelAmount = 140 }) {
     return sendPacket({ type: "fuel-pickup", podId, playerId, fuelAmount }, { reliable: true });
   }
 

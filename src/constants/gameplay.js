@@ -10,12 +10,12 @@ export const SCORE_PER_SECOND = -1;
 export const SCORE_PER_FUEL_UNIT = -0.5; // Penalty for fuel consumption
 
 // Fuel system
-export const FUEL_MAX = 100; // Maximum fuel capacity
-export const FUEL_START = 100; // Starting fuel amount
+export const FUEL_MAX = 400; // Maximum fuel capacity
+export const FUEL_START = 400; // Starting fuel amount
 export const FUEL_PER_MOVE = 0.1; // Fuel consumed per movement unit
 export const FUEL_PER_SHOT = 5; // Fuel consumed per shot
-export const FUEL_PICKUP_AMOUNT = 25; // Fuel gained from pickup
-export const FUEL_CRITICAL_THRESHOLD = 20; // Low fuel warning threshold
+export const FUEL_PICKUP_AMOUNT = 100; // Fuel gained from pickup
+export const FUEL_CRITICAL_THRESHOLD = 80; // Low fuel warning threshold
 
 // Default weapon values
 export const DEFAULT_VELOCITY = 50;

@@ -500,13 +500,13 @@ export const SCORCHED_ACCESSORIES = Object.freeze({
   "fuel-tank": Object.freeze({
     id: "fuel-tank",
     name: "Fuel Canister",
-    shortName: "FUEL +60",
+    shortName: "FUEL +240",
     category: "utility",
     price: 500,
     packSize: 1,
     maxStack: 8,
-    fuelGain: 60,
-    description: "Adds +60 drive fuel for repositioning across planets & city roofs.",
+    fuelGain: 240,
+    description: "Adds +240 drive fuel for repositioning across planets & city roofs.",
   }),
   tracers: Object.freeze({
     id: "tracers",
