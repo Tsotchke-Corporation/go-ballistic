@@ -1,47 +1,6 @@
 import * as THREE from "three";
+import { buildCubeSphere } from "../engine/cubeSphere.js";
 import { PLANET_RADIUS_M } from "../engine/ulgPlanetaryPhysics.js";
-
-/** Indexed cube sphere with one shared vertex wherever faces meet. */
-export function buildCubeSphere(segments) {
-  const normals = [];
-  const index = [];
-  const seen = new Map();
-  const axes = [
-    [[0, 0, -1], [0, 1, 0], [1, 0, 0]], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
-    [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
-    [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]],
-  ];
-  for (const [u, v, w] of axes) {
-    const ids = [];
-    for (let y = 0; y <= segments; y += 1) {
-      for (let x = 0; x <= segments; x += 1) {
-        // Equal angles keep triangles near the cube corners from bunching up.
-        const a = Math.tan(((x / segments) * 2 - 1) * Math.PI / 4);
-        const b = Math.tan(((y / segments) * 2 - 1) * Math.PI / 4);
-        const l = Math.hypot(a, b, 1);
-        const p = [0, 1, 2].map((i) => (u[i] * a + v[i] * b + w[i]) / l);
-        const edge = x === 0 || y === 0 || x === segments || y === segments;
-        const key = edge ? p.map((c) => Math.round(c * 1e5)).join() : null;
-        let id = key ? seen.get(key) : undefined;
-        if (id === undefined) {
-          id = normals.length / 3;
-          normals.push(...p);
-          if (key) seen.set(key, id);
-        }
-        ids.push(id);
-      }
-    }
-    const row = segments + 1;
-    for (let y = 0; y < segments; y += 1) {
-      for (let x = 0; x < segments; x += 1) {
-        const i = y * row + x;
-        const [a, b, c, d] = [ids[i], ids[i + 1], ids[i + row], ids[i + row + 1]];
-        index.push(a, b, d, a, d, c);
-      }
-    }
-  }
-  return { directions: new Float32Array(normals), index: new Uint32Array(index) };
-}
 
 /**
  * Crust mesh. Base relief is sampled once per world. A new crater then only
@@ -57,12 +16,18 @@ export function createPlanetSurface({ physics, segments, material, seaMesh = nul
   const heat = new Float32Array(count * 4);
   // form: height added by craters and mounds, contact shade.
   const form = new Float32Array(count * 2);
+  // cover: town, woods, river bank.
+  const cover = new Float32Array(count * 3);
+  // plate: rift floor, collision belt, volcano flank, plate tone.
+  const plate = new Float32Array(count * 4);
   geometry.setIndex(new THREE.BufferAttribute(index, 1));
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute("heat", new THREE.BufferAttribute(heat, 4));
   geometry.setAttribute("form", new THREE.BufferAttribute(form, 2));
-  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), PLANET_RADIUS_M + 9);
+  geometry.setAttribute("cover", new THREE.BufferAttribute(cover, 3));
+  geometry.setAttribute("plate", new THREE.BufferAttribute(plate, 4));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), PLANET_RADIUS_M + 17);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = true;
   mesh.castShadow = true;
@@ -167,7 +132,7 @@ export function createPlanetSurface({ physics, segments, material, seaMesh = nul
       for (const b of buildings) {
         const x = directions[i * 3], y = directions[i * 3 + 1], z = directions[i * 3 + 2];
         const cos = x * b.dir[0] + y * b.dir[1] + z * b.dir[2];
-        if (cos < 0.985) continue;
+        if (cos < 0.994) continue;
         const arc = Math.acos(Math.min(1, cos)) * PLANET_RADIUS_M;
         shade = Math.max(shade, 1 - Math.max(0, arc - b.width * 0.45) / 1.5);
       }
@@ -199,9 +164,16 @@ export function createPlanetSurface({ physics, segments, material, seaMesh = nul
     known.clear();
     dirty = true;
     growing = [];
+    const tectonics = physics.getTectonics();
     for (let i = 0; i < count; i += 1) {
       const n = [directions[i * 3], directions[i * 3 + 1], directions[i * 3 + 2]];
+      const g = tectonics.sample(n);
+      plate.set([g.rift, g.belt, g.lava, g.tone], i * 4);
       base[i] = physics.sampleSurfaceAtDirection(n).baseRadius;
+      const c = physics.getCover(n);
+      cover[i * 3] = c.urban;
+      cover[i * 3 + 1] = c.forest;
+      cover[i * 3 + 2] = c.bank;
     }
     for (const c of physics.getCraters()) {
       known.add(c.id);
@@ -212,7 +184,7 @@ export function createPlanetSurface({ physics, segments, material, seaMesh = nul
     computeNormals(false);
     shadeContacts();
     updateSeaDepth();
-    flag(["position", "normal", "heat", "form"]);
+    flag(["position", "normal", "heat", "form", "cover", "plate"]);
   }
 
   /** Returns true while the crust is still moving. */

@@ -42,7 +42,7 @@ function noise(x, y, z, seed) {
   const lo = a + (row(1, 0) - a) * v;
   return lo + (b + (row(1, 1) - b) * v - lo) * w;
 }
-const fbm = (n, f, seed) => noise(n[0] * f, n[1] * f, n[2] * f, seed) * 0.58
+export const fbm = (n, f, seed) => noise(n[0] * f, n[1] * f, n[2] * f, seed) * 0.58
   + noise(n[0] * f * 2.07, n[1] * f * 2.07, n[2] * f * 2.07, seed + 131) * 0.28
   + noise(n[0] * f * 4.3, n[1] * f * 4.3, n[2] * f * 4.3, seed + 262) * 0.14;
 

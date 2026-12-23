@@ -7,17 +7,21 @@
  * ratios between materials are kept. Loose rock resists shear by friction in
  * proportion to pressure, so it piles up and flows like rubble.
  *
+ * The grid is a window that moves to the newest blast. Grains outside it no longer
+ * press on each other, but they still fly under gravity, land and roll to rest.
+ *
  * These particles are for the eye. Which walls fail and what hits whom is
  * decided by the deterministic CPU engine, so peers always agree.
  */
 import { MIE_GRUNEISEN_WGSL_SNIPPET } from "@ulg-src/runtime/material/gruneisenEos.js";
 import { deriveMaterialHugoniot } from "./ulgMaterialCatalog.js";
+import { PLANET_RADIUS_M } from "./ulgTectonics.js";
 
-export const GPU_DEBRIS_CAPACITY = 24576;
+export const GPU_DEBRIS_CAPACITY = 40960;
 const GRID = 96;
 const CELL_M = 0.62;
-const LAT = 96;
-const LON = 192;
+const LAT = 144;
+const LON = 288;
 const FLOATS = 24;
 const SUBSTEPS = 3;
 
@@ -37,6 +41,8 @@ struct Params {
   // sea radius, sea is lava, air drag, blast count
   b: vec4f,
   blast: array<vec4f, 8>,
+  // Center of the grid window.
+  origin: vec4f,
 };
 struct Out { pos: vec4f, vel: vec4f };
 @group(0) @binding(0) var<uniform> params: Params;
@@ -98,13 +104,13 @@ fn scatter(@builtin(global_invocation_id) id: vec3u) {
   Q[0] += k * (shear * dev[0] - vec3f(pressure, 0.0, 0.0));
   Q[1] += k * (shear * dev[1] - vec3f(0.0, pressure, 0.0));
   Q[2] += k * (shear * dev[2] - vec3f(0.0, 0.0, pressure));
-  let g = (p.pos + HALF) / DX;
+  let g = (p.pos - params.origin.xyz + HALF) / DX;
   let base = vec3i(floor(g - 0.5));
   let fx = g - vec3f(base);
+  if (!inside(base) || !inside(base + 2)) { return; }
   let w = weights(fx);
   for (var x = 0; x < 3; x++) { for (var y = 0; y < 3; y++) { for (var z = 0; z < 3; z++) {
     let i = base + vec3i(x, y, z);
-    if (!inside(i)) { continue; }
     let wt = w[x].x * w[y].y * w[z].z * mass;
     let d = (vec3f(f32(x), f32(y), f32(z)) - fx) * DX;
     let mv = wt * (p.vel + Q * d);
@@ -121,11 +127,17 @@ fn nodeVelocity(i: vec3i) -> vec3f {
   let m = f32(atomicLoad(&grid[o + 3]));
   if (m < 1.0) { return vec3f(0.0); }
   var v = vec3f(f32(atomicLoad(&grid[o])), f32(atomicLoad(&grid[o + 1])), f32(atomicLoad(&grid[o + 2]))) / m;
-  let x = vec3f(i) * DX - HALF;
+  let x = vec3f(i) * DX - HALF + params.origin.xyz;
   let r = max(length(x), 1.0);
   let n = x / r;
   v -= n * params.a.x / (r * r) * params.a.y;
-  if (isSolid(i)) { return v * 0.15; }
+  if (isSolid(i)) {
+    // Grains rest on roofs and slide down walls. Nothing holds them to a wall.
+    let above = vec3i(round((x + n * DX * 1.2 - params.origin.xyz + HALF) / DX));
+    let vn = dot(v, n);
+    let roof = !(inside(above) && isSolid(above));
+    return (v - vn * n) * 0.15 + n * select(min(vn, 0.0), 0.0, roof);
+  }
   if (r < heightAt(x)) {
     let vn = dot(v, n);
     if (vn < 0.0) {
@@ -143,7 +155,7 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
   var p = parts[id.x];
   if (p.life <= 0.0) { shown[id.x] = Out(vec4f(0.0), vec4f(0.0)); return; }
   let dt = params.a.y;
-  let g = (p.pos + HALF) / DX;
+  let g = (p.pos - params.origin.xyz + HALF) / DX;
   let base = vec3i(floor(g - 0.5));
   let fx = g - vec3f(base);
   let w = weights(fx);
@@ -157,6 +169,11 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
     let d = (vec3f(f32(x), f32(y), f32(z)) - fx) * DX;
     v += nv; B0 += nv * d.x; B1 += nv * d.y; B2 += nv * d.z;
   } } }
+  if (!inside(base) || !inside(base + 2)) {
+    let away = max(length(p.pos), 1.0);
+    v = p.vel - p.pos * (params.a.x / (away * away * away)) * dt;
+    B0 = vec3f(0.0); B1 = vec3f(0.0); B2 = vec3f(0.0);
+  }
   let s = 4.0 / (DX * DX);
   let m1 = mats[u32(p.mat) * 2u + 1u];
   for (var b = 0u; b < u32(params.b.w); b++) {
@@ -194,7 +211,7 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
 `;
 
 /** Returns null when the device cannot run it, so callers keep the CPU cloud. */
-export async function createGpuDebris(device, { planetRadiusM = 20 } = {}) {
+export async function createGpuDebris(device, { planetRadiusM = PLANET_RADIUS_M } = {}) {
   if (!device) return null;
   const U = globalThis.GPUBufferUsage;
   const buffer = (size, usage) => device.createBuffer({ size, usage });
@@ -212,7 +229,7 @@ export async function createGpuDebris(device, { planetRadiusM = 20 } = {}) {
   const failure = await device.popErrorScope();
   if (failure || !gather) return null;
 
-  const params = buffer(160, U.UNIFORM | U.COPY_DST);
+  const params = buffer(176, U.UNIFORM | U.COPY_DST);
   const parts = buffer(GPU_DEBRIS_CAPACITY * FLOATS * 4, U.STORAGE | U.COPY_DST);
   const grid = buffer(GRID ** 3 * 16, U.STORAGE | U.COPY_DST);
   const ground = buffer(LAT * LON * 4, U.STORAGE | U.COPY_DST);
@@ -231,6 +248,8 @@ export async function createGpuDebris(device, { planetRadiusM = 20 } = {}) {
   let clockS = 0;
   let queued = [];
   let blasts = [];
+  let origin = [0, planetRadiusM, 0];
+  let walls = [];
   let latest = { data: new Float32Array(0), count: 0 };
   let order = 0;
   let shownOrder = 0;
@@ -268,8 +287,14 @@ export async function createGpuDebris(device, { planetRadiusM = 20 } = {}) {
 
   /** Mark grid nodes covered by standing walls. `cells` are world-space boxes. */
   function updateSolids(cells) {
+    walls = cells;
+    markSolids();
+  }
+
+  function markSolids() {
     const bits = new Uint32Array(GRID ** 3 / 32);
-    for (const { center, axes, half } of cells) {
+    for (const { center: at, axes, half } of walls) {
+      const center = at.map((v, k) => v - origin[k]);
       const reach = Math.hypot(...half);
       const lo = center.map((v) => Math.max(0, Math.ceil((v - reach) / CELL_M + GRID / 2)));
       const hi = center.map((v) => Math.min(GRID - 1, Math.floor((v + reach) / CELL_M + GRID / 2)));
@@ -282,6 +307,13 @@ export async function createGpuDebris(device, { planetRadiusM = 20 } = {}) {
       }
     }
     device.queue.writeBuffer(solid, 0, bits);
+  }
+
+  /** Move the window to the action. Nearby blasts share one window. */
+  function focus(pos) {
+    if (Math.hypot(...pos.map((v, k) => v - origin[k])) < CELL_M * GRID * 0.2) return;
+    origin = pos.map((v) => Math.round(v / CELL_M) * CELL_M);
+    markSolids();
   }
 
   function emit(p) {
@@ -305,11 +337,12 @@ export async function createGpuDebris(device, { planetRadiusM = 20 } = {}) {
     }
     // Dormant until something explodes, like every other ULG lane.
     if (clockS > activeUntilS) { if (live) clear(); return; }
-    const u = new Float32Array(40);
+    const u = new Float32Array(44);
     const hits = blasts.slice(0, 4);
     blasts = [];
     u.set([world.gm, Math.min(dt, 1 / 30) / SUBSTEPS, live, world.ambientTempK, world.seaRadius ?? 0, world.isLavaSea ? 1 : 0, world.hasAtmosphere ? 0.12 : 0, hits.length]);
     hits.forEach((h, i) => u.set([...h.pos, h.radiusM, h.speedMS / SUBSTEPS, h.heatK / SUBSTEPS, 0, 0], 8 + i * 8));
+    u.set(origin, 40);
     device.queue.writeBuffer(params, 0, u);
     const encoder = device.createCommandEncoder();
     const groups = Math.ceil(live / 64);
@@ -343,9 +376,41 @@ export async function createGpuDebris(device, { planetRadiusM = 20 } = {}) {
 
   return {
     setWorld, updateGround, updateSolids, emit, step, clear,
-    blast: (hit) => blasts.push(hit),
+    blast(hit) {
+      focus(hit.pos);
+      blasts.push(hit);
+    },
     /** Last finished frame: [x y z kelvin, vx vy vz size + 4 * material]. */
     getFrame: () => (lost || !live ? { data: latest.data, count: 0 } : latest),
+    /** Visit moving grains within `reachM` of a point. */
+    near(at, reachM, visit) {
+      if (lost || !live) return;
+      const { data, count } = latest, limit = reachM * reachM;
+      for (let i = 0; i < count * 8; i += 8) {
+        const x = data[i] - at[0], y = data[i + 1] - at[1], z = data[i + 2] - at[2];
+        if (x * x + y * y + z * z > limit || data[i + 7] === 0) continue;
+        const mat = Math.floor(data[i + 7] / 4);
+        visit({ pos: [data[i], data[i + 1], data[i + 2]], tempK: data[i + 3], speed: Math.hypot(data[i + 4], data[i + 5], data[i + 6]), sizeM: data[i + 7] - mat * 4, mat });
+      }
+    },
+    /** Grains that hang still well above whatever could hold them up. */
+    countFloating() {
+      if (lost || !live || !world) return 0;
+      let n = 0;
+      for (let i = 0; i < latest.count; i += 1) {
+        const [x, y, z, , vx, vy, vz] = latest.data.subarray(i * 8, i * 8 + 7);
+        const r = Math.hypot(x, y, z);
+        if (r < 1 || Math.hypot(vx, vy, vz) > 0.25) continue;
+        if (r <= world.sampleGround([x / r, y / r, z / r]) + 1.2) continue;
+        // Resting on or against a building is fine.
+        const held = walls.some((w) => {
+          const d = [x - w.center[0], y - w.center[1], z - w.center[2]];
+          return w.axes.every((a, k) => Math.abs(d[0] * a[0] + d[1] * a[1] + d[2] * a[2]) <= w.half[k] + 1.3);
+        });
+        if (!held) n += 1;
+      }
+      return n;
+    },
     isAlive: () => !lost,
     dispose() { lost = true; for (const b of [...all, ...staging.map((s) => s.buffer)]) b.destroy(); },
   };

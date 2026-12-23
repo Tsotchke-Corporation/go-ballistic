@@ -22,6 +22,8 @@
  */
 
 import { PLANET_RADIUS_M, getTectonics } from "./ulgTectonics.js";
+import { getHydrology } from "./ulgHydrology.js";
+import { sampleGroundCover } from "./ulgGroundCover.js";
 import { createVolcanism } from "./ulgVolcanism.js";
 import { createStructureSolver, encodeCells, erectStructure, standingHeight, toWorld } from "./ulgStructures.js";
 import {
@@ -158,8 +160,13 @@ function fbm2D(x, z, seed, octaves = 4) {
 }
 
 /** Undisturbed ground radius at a unit direction. See ulgTectonics.js. */
+const seaHeights = new Map(Object.values(PLANET_PRESETS).map((p) => [p.biome, Number.isFinite(p.seaRadius) ? p.seaRadius - PLANET_RADIUS_M : NaN]));
+const hydrologyOf = (biome, seed) => getHydrology(biome, seed, seaHeights.get(biome) ?? NaN);
+
 export function sampleBaseSphereRadius(dir, biome = "city", seed = 20261222) {
-  return PLANET_RADIUS_M + getTectonics(biome, seed).sample(normalize3(dir)).height;
+  const n = normalize3(dir);
+  const rivers = hydrologyOf(biome, seed);
+  return PLANET_RADIUS_M + getTectonics(biome, seed).sample(n).height - (rivers ? rivers.carveAt(n) : 0);
 }
 
 /** Map a 3D point or unit direction to one of 8 canonical sector IDs (`sector:0..7`) */
@@ -514,6 +521,7 @@ export function createUlgPlanetaryEngine({
   function sampleSurfaceAtDirection(dir, { includeBuildings = false, baseRadius: knownBase = null, forming = false } = {}) {
     const n = normalize3(dir);
     const baseRadius = knownBase ?? sampleBaseSphereRadius(n, preset.biome, matchSeed);
+    const rivers = craters.length ? hydrologyOf(preset.biome, matchSeed) : null;
     let heightDelta = 0;
     let tempK = preset.ambientTempK;
     let meltFrac = 0;
@@ -531,7 +539,10 @@ export function createUlgPlanetaryEngine({
       }
       const hit = evaluateCraterProfile(c, n, PLANET_RADIUS_M, forming ? reach.formation : null);
       if (!hit) continue;
-      heightDelta += hit.delta;
+      // A river washes the loose rim out of its bed, so it runs into the crater.
+      // A dirt mound is packed and holds as a dam.
+      const washed = hit.delta > 0 && !c.isDirtAdd && rivers ? clamp(rivers.carveAt(n) * 2.6 - 0.3, 0, 1) : 0;
+      heightDelta += hit.delta * (1 - washed);
       const heatWeight = hit.heat * c.thermalDecay;
       tempK = Math.max(tempK, preset.ambientTempK + (c.tempK - preset.ambientTempK) * heatWeight);
       meltFrac = Math.max(meltFrac, c.melt * heatWeight);
@@ -791,10 +802,16 @@ export function createUlgPlanetaryEngine({
     };
   }
 
+  /** Towns, woods and river banks at a direction. */
+  function coverAt(n) {
+    return sampleGroundCover(preset.biome, matchSeed, n, hydrologyOf(preset.biome, matchSeed)?.wetDistance(n));
+  }
+
   /** Level ground away from volcanoes, for buildings, spawns and supplies. */
   function isBuildable(dir, reachM = 2, limitM = 1.1) {
     if (volcanoes().some((v) => dot3(v.dir, dir) > v.cos)) return false;
     const n = normalize3(dir);
+    if ((hydrologyOf(preset.biome, matchSeed)?.wetDistance(n) ?? 99) < reachM + 0.4) return false;
     const side = normalize3(cross3(n, Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0]));
     const ahead = cross3(n, side);
     let lo = Infinity, hi = -Infinity;
@@ -910,7 +927,8 @@ export function createUlgPlanetaryEngine({
       const totalCandidates = Math.max(count * 6, 96);
       const seaMinR = Number.isFinite(preset.seaRadius) ? preset.seaRadius + 0.22 : 0;
 
-      const tryPlaceAtDir = (dir, minSpacingPad, requireDryLand) => {
+      const tryPlaceAtDir = (dir, minSpacingPad, requireDryLand, minUrban = 0) => {
+        if (minUrban > 0 && preset.biome === "city" && coverAt(dir).urban < minUrban) return false;
         const groundR = sampleSurfaceAtDirection(dir).groundRadius;
         if (requireDryLand && seaMinR > 0 && groundR < seaMinR) return false;
         if (requireDryLand && !isBuildable(dir)) return false;
@@ -967,14 +985,19 @@ export function createUlgPlanetaryEngine({
       for (let k = 0; k < totalCandidates && buildings.length < count; k += 1) {
         const slot = (k * 7 + phaseOffset) % totalCandidates;
         const dir = getFibonacciSpawnDirection(slot, totalCandidates);
-        tryPlaceAtDir(dir, 1.4, true);
+        tryPlaceAtDir(dir, 1.4, true, 0.5);
       }
 
       // Pass 2: Slightly tighter spacing fallback if oceans left fewer than `count` slots
       for (let k = 0; k < totalCandidates && buildings.length < count; k += 1) {
         const slot = (k * 11 + phaseOffset + 3) % totalCandidates;
         const dir = getFibonacciSpawnDirection(slot, totalCandidates);
-        tryPlaceAtDir(dir, 0.7, true);
+        tryPlaceAtDir(dir, 0.7, true, 0.25);
+      }
+
+      // Farms and hamlets, when the city districts are full.
+      for (let k = 0; k < totalCandidates && buildings.length < count * 0.75; k += 1) {
+        tryPlaceAtDir(getFibonacciSpawnDirection((k * 5 + phaseOffset) % totalCandidates, totalCandidates), 3, true);
       }
 
       // Pass 3: Guarantee minimum skyline count even on high-ocean seeds
@@ -2660,6 +2683,8 @@ export function createUlgPlanetaryEngine({
     getBlastPlumes: () => mpmBlast.getPlumes(),
     setBlastDetail: (scale) => mpmBlast.setDetail(scale),
     getSimTimeS: () => simTimeS,
+    getHydrology: () => (topology === "sphere" ? hydrologyOf(preset.biome, matchSeed) : null),
+    getCover: coverAt,
     getTectonics: () => getTectonics(preset.biome, matchSeed),
     getVolcanoes: () => volcanoes().map((v) => ({ ...v, activity: volcanism.getActivity(v.id), pressure: volcanism.getPressure(v.id) })),
     getLavaBombs: () => volcanism.getBombs(),

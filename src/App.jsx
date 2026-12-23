@@ -599,7 +599,7 @@ function App() {
       <div
         ref={mountRef}
         className="arena-canvas-mount"
-        aria-label="3D orbital battlefield — click or tap to aim, drag to orbit, scroll or pinch to zoom"
+        aria-label="3D orbital battlefield — point to aim, click to fire, tap to aim on touch, drag to orbit, scroll or pinch to zoom"
       />
 
       {/* Top-Left: Hull HP, Shield Dome, Fuel, Cash & Scorched Earth Accessory Belt */}
@@ -1141,7 +1141,7 @@ function App() {
         <div className="hud-modal-overlay" role="dialog" aria-modal="true" aria-label="Go Ballistic Controls">
           <div className="hud-help-card">
             <h2>GO BALLISTIC CONTROLS</h2>
-            <p><strong>Click / Tap Battlefield:</strong> Aim at selected point with ULG preview (never auto-fires)</p>
+            <p><strong>Mouse:</strong> The gun follows the pointer. Left click fires, drag orbits. On touch, tap to aim and press FIRE</p>
             <p><strong>Drag + Wheel / Pinch:</strong> Orbit &amp; zoom 3D battlefield without shifting aim</p>
             <p><strong>Hold WASD / Analog Stick:</strong> Drive tank across planets &amp; roofs (release stops)</p>
             <p><strong>Space / Fire Button:</strong> Deliberate fire / Lock Volley shot</p>

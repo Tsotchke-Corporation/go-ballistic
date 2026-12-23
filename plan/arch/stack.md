@@ -98,7 +98,7 @@ flowchart LR
   cells are left (`ulgStructures.js`), falling rigid pieces, tank machinery
   (`ulgTankMechanics.js`) and all damage. Every device needs the same answer, so
   none of this may depend on a GPU.
-- **WebGPU compute, visual only:** up to 24,576 debris grains
+- **WebGPU compute, visual only:** up to 40,960 debris grains
   (`ulgGpuDebris.js`), read back asynchronously. ULG's own GPU rigid-body session
   assumes flat ground and uniform gravity, so it cannot run on a round world.
 - **Drawing stays WebGL.** Moving to `WebGPURenderer` means porting every GLSL
@@ -108,3 +108,19 @@ flowchart LR
   remaining cells as hex and merge them, so damage only ever adds up.
 - Shell energy comes from reactions (`ulgEnergetics.js`). ULG marks its octane
   data as provisional.
+
+## Living planets
+
+- `ulgTectonics.js` builds the ground from rigid plates that turn about Euler
+  poles. Where the blended velocity converges mountains rise, where it parts a
+  rift opens. `ulgVolcanism.js` schedules eruptions from a shared clock.
+- `ulgHydrology.js` plans rivers with a priority flood and cuts their valleys
+  into the ground. Valleys are part of the shared terrain. The water in them is a
+  shallow-water simulation on the CPU (55,298 cells, only wet cells cost time,
+  about 0.4 ms per step). Like GPU debris it is for the eye and never decides a hit.
+- A crater rim inside a river bed is washed away. A dirt mound is not, so it dams.
+- `ulgGroundCover.js` decides where towns, woods and banks are. Placement of
+  buildings, trees and ground paint all read it.
+- The GPU debris grid is a 60 m window that moves to the newest blast. Grains
+  outside it fly under gravity only.
+- Bots lose by broken machinery (`frame`, lost gun and drive), not hit points.

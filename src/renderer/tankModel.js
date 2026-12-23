@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { box, createKit, drum, profile } from "./modelKit.js";
 import { TANK_PARTS } from "../engine/ulgTankMechanics.js";
+import { createGrime } from "./grimeView.js";
 import { createNameplateSprite, createSpeechBubbleSprite } from "./proceduralVisuals.js";
 
 const LINKS = 34;
@@ -149,6 +150,7 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
   const gunGroup = gun.build().group;
   barrelPivot.add(gunGroup);
 
+  const grime = createGrime(group, turretPivot);
   const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthWrite: false });
   const ringGeo = new THREE.RingGeometry(1.86, 1.95, 18, 1, 0.26, 1.05);
   const ring = new THREE.Group();
@@ -212,6 +214,7 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
 
   return {
     group,
+    grime,
     aimBarrelLocal(dir) {
       if (Math.hypot(dir.x, dir.z) > 1e-3) turretPivot.rotation.y = Math.atan2(dir.x, dir.z);
       barrelPivot.rotation.x = -Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1)) + droop;
@@ -297,7 +300,7 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
       speech.setQuip(text);
       quipHideAtMs = Date.now() + durationMs;
     },
-    updateEffects(timeSec) {
+    updateEffects(timeSec, wading = false) {
       const dt = lastTime === null ? 0 : Math.min(0.1, timeSec - lastTime);
       lastTime = timeSec;
       if (recoil > 0.002) {
@@ -313,6 +316,7 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
         layTracks(travel);
       }
       placed = true;
+      grime.update(dt, moved < 1 ? moved : 0, wading);
       ring.rotation.y = timeSec * 0.35;
       if (shield.visible) {
         shieldMat.uniforms.time.value = timeSec;
@@ -324,6 +328,7 @@ export function createArticulatedTankVisual(colorHex = "#00ff88", callsign = "",
     dispose() {
       group.traverse((node) => node.geometry?.dispose());
       links.dispose();
+      grime.dispose();
       for (const mat of [...materials, ...canopyMats, cordMat, ringMat, shieldMat]) mat.dispose();
       ringGeo.dispose();
       for (const label of [nameplate, speech]) { label?.texture.dispose(); label?.sprite.material.dispose(); }

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GPU_DEBRIS_CAPACITY } from "../engine/ulgGpuDebris.js";
+import { soilColor } from "./orbitalMaterials.js";
 import { thermalGLSL } from "./thermalPalette.js";
 
 /**
@@ -18,7 +19,7 @@ export function createDebrisView({ scene, thermal, preset }) {
   geo.instanceCount = 0;
 
   const material = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0.05, flatShading: true });
-  const ground = new THREE.Color(preset.baseColorHex).lerp(new THREE.Color(preset.rimColorHex), 0.3);
+  const ground = soilColor(preset);
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, { thermal: { value: thermal }, ground: { value: ground }, masonry: { value: new THREE.Color(0x8d867b) } });
     shader.vertexShader = `

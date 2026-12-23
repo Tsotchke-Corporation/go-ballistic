@@ -70,6 +70,9 @@ import { createBiomeSurfaceTexture, createFresnelAtmosphereMesh } from "./proced
 import { createArticulatedTankVisual } from "./tankModel.js";
 import { createDestructibleBuildingVisual, createWreckageView, disposeBuildingAssets } from "./buildingModels.js";
 import { createDebrisView } from "./debrisView.js";
+import { createFloraView } from "./floraView.js";
+import { createWaterView } from "./waterView.js";
+import { createWaterSim, waterSphere } from "../engine/ulgHydrology.js";
 import { createGpuDebris } from "../engine/ulgGpuDebris.js";
 import { cellBox, structureFrame, toWorld } from "../engine/ulgStructures.js";
 import {
@@ -103,6 +106,8 @@ import {
   createOrbitalSky,
   createSceneEnvironment,
   createSea,
+  soilColor,
+  MAX_VENTS,
   createWorldUniforms,
 } from "./orbitalMaterials.js";
 
@@ -266,6 +271,8 @@ export function createObliterateArena({
     seed: options.seed || 20261222,
     targetCount: 6,
     onImpact: (impact) => handleImpactEffects(impact),
+    // A shared clock, so everyone in the room sees the same eruption.
+    worldClock: () => Date.now() / 1000,
     onTargetDestroyed: ({ targetId, shooterId }) => {
       if (shooterId === multiplayer.selfId) {
         store.getState().incrementKills();
@@ -442,7 +449,7 @@ export function createObliterateArena({
   });
   scene.add(particles.mesh);
   const blastFx = createBlastEffects({ scene, thermal, tier, particles });
-  const groundColor = new THREE.Color(preset0.baseColorHex);
+  const groundColor = soilColor(preset0);
 
   // Rich Three-Point + Ambient + Hemisphere + Dynamic Blast Flash Lighting
   const ambientLight = new THREE.AmbientLight(0xacc9ff, 0.28);
@@ -463,7 +470,7 @@ export function createObliterateArena({
   sunLight.shadow.mapSize.set(tier.shadowMap, tier.shadowMap);
   sunLight.shadow.camera.near = 5;
   sunLight.shadow.camera.far = PLANET_RADIUS_M * 5;
-  const sc = topology === "terrain" ? 56 : 40;
+  const sc = topology === "terrain" ? 56 : PLANET_RADIUS_M + 14;
   sunLight.shadow.camera.left = -sc;
   sunLight.shadow.camera.right = sc;
   sunLight.shadow.camera.top = sc;
@@ -526,7 +533,7 @@ export function createObliterateArena({
     seaMesh.receiveShadow = true;
     scene.add(seaMesh);
   } else {
-    worldMat.color.setHex(preset0.baseColorHex).lerp(new THREE.Color(preset0.rimColorHex), 0.35);
+    worldMat.color.copy(soilColor(preset0));
     if (Number.isFinite(preset0.seaRadius)) {
       seaMesh = createSea(preset0, world);
       scene.add(seaMesh);
@@ -624,6 +631,175 @@ export function createObliterateArena({
   const buildingVisuals = new Map();
   const wreckage = createWreckageView(scene, buildingVisuals);
   const debrisView = createDebrisView({ scene, thermal, preset: preset0 });
+  const flora = topology === "sphere"
+    ? createFloraView({ scene, physics, preset: preset0, tier, particles, hasAtmosphere: preset0.maxWindMS > 0, waterAt: (n) => waterSim?.depthAt(n) ?? 0 })
+    : null;
+  let waterSim = null;
+  let waterView = null;
+  const settledCraters = new Set();
+
+  /** Lay out rivers and woods for the current round. */
+  function rebuildLandscape() {
+    if (!flora) return;
+    if (waterView) { scene.remove(waterView.mesh); waterView.dispose(); }
+    waterSim = waterView = null;
+    const craters = physics.getCraters().filter((c) => c.dir);
+    const hydrology = physics.getHydrology();
+    if (hydrology?.fluid.flow) {
+      waterSim = createWaterSim({
+        hydrology, seaRadius: Number.isFinite(preset0.seaRadius) ? preset0.seaRadius : null, gravityMS2: physics.getSurfaceGravity(),
+        sampleGround: (n) => physics.sampleSurfaceAtDirection(n).groundRadius,
+      });
+      waterSim.reset(craters);
+      waterView = createWaterView({ sim: waterSim, shared: world });
+      waterView.update();
+      scene.add(waterView.mesh);
+    }
+    settledCraters.clear();
+    for (const c of craters) settledCraters.add(c.id);
+    flora.rebuild();
+  }
+
+  /** Craters and mounds reroute water, boil it and flatten the woods. */
+  function reshapeLandscape() {
+    if (!flora) return;
+    for (const c of physics.getCraters()) {
+      if (settledCraters.has(c.id) || !c.dir) continue;
+      settledCraters.add(c.id);
+      flora.hit(c);
+      if (!waterSim) continue;
+      waterSim.refreshGround(c.dir, c.radiusM);
+      if (c.isDirtAdd) continue;
+      const boiled = waterSim.boil(c.dir, c.radiusM * 0.7);
+      if (boiled < 0.3 || waterSim.kind === "lava") continue;
+      const r = physics.sampleSurfaceAtDirection(c.dir).baseRadius;
+      for (let i = 0; i < Math.min(46, 10 + boiled * 5); i += 1) {
+        const at = c.dir.map((v) => v * r + (Math.random() - 0.5) * c.radiusM * 1.3);
+        particles.emit({ pos: at, vel: c.dir.map((v) => v * (2 + Math.random() * 5) + (Math.random() - 0.5) * 3), life: 1.6 + Math.random() * 2, size: 0.7, endSize: 2.8 + Math.random() * 1.6, color: [0.78, 0.84, 0.88], lift: 1.6 });
+      }
+    }
+  }
+
+  const bombGeo = new THREE.IcosahedronGeometry(1, 1);
+  const bombMat = new THREE.MeshBasicMaterial();
+  const bombs = new THREE.InstancedMesh(bombGeo, bombMat, 32);
+  bombs.count = 0;
+  bombs.frustumCulled = false;
+  bombs.raycast = () => {};
+  bombs.setColorAt(0, new THREE.Color());
+  scene.add(bombs);
+  const rumbling = new Set();
+  let ashClock = 0;
+
+  /** Glowing vents, ash columns and the bombs thrown by live volcanoes. */
+  function drawVolcanoes(dt, timeSec) {
+    if (topology !== "sphere") return;
+    ashClock += dt;
+    const puff = ashClock > 0.045;
+    if (puff) ashClock = 0;
+    const row = physics.getMaterial();
+    physics.getVolcanoes().slice(0, MAX_VENTS).forEach((v, i) => {
+      const icy = v.melt === "brine";
+      world.vents.value[i].set(...v.dir, v.radiusM);
+      world.ventState.value[i].set(v.activity, v.pressure, v.ventM / v.radiusM, icy ? 1 : 0);
+      const vent = v.dir.map((x) => x * (PLANET_RADIUS_M + v.heightM));
+      if (v.activity > 0.2 && !rumbling.has(v.id)) {
+        rumbling.add(v.id);
+        const far = camera.position.distanceTo(tmpVec.fromArray(vent));
+        const loud = clamp(1.3 - far / 90, 0, 1);
+        shakeIntensity = Math.max(shakeIntensity, loud * 0.9);
+        audio?.playSFX?.("explosion-large", { volume: 0.3 * loud });
+      } else if (v.activity < 0.05) rumbling.delete(v.id);
+      if (!puff || (v.activity < 0.05 && Math.random() > v.pressure * 0.12)) return;
+      const near = () => (Math.random() - 0.5) * v.ventM;
+      const up = (speed, spread) => v.dir.map((x) => x * speed + (Math.random() - 0.5) * spread);
+      const power = v.activity;
+      const smoke = icy ? [0.74, 0.86, 0.94] : [0.115, 0.1, 0.095];
+      particles.emit({ pos: vent.map((x) => x + near()), vel: up(2 + power * 13, 2 + power * 2.5), life: 2.6 + power * 2.6, size: 0.9, endSize: 2.4 + power * 5, color: smoke, tempK: icy ? 0 : 900 + power * 900, lift: 0.8 + power });
+      if (power > 0.15 && !icy) {
+        for (let k = 0; k < 3; k += 1) particles.emit({ pos: vent.map((x) => x + near() * 0.6), vel: up(7 + power * 11, 6), life: 1.1 + Math.random(), size: 0.16, endSize: 0.05, tempK: 1900 + Math.random() * 500, kind: PARTICLE.SPARK, color: [0.4, 0.12, 0.02] });
+        particles.emit({ pos: vent.map((x) => x + near() * 0.5), vel: up(4 + power * 7, 2), life: 0.5 + Math.random() * 0.4, size: 1.5, endSize: 0.6, tempK: 2100, kind: PARTICLE.FIRE, lift: 1 });
+      }
+    });
+    const flying = physics.getLavaBombs();
+    flying.slice(0, 32).forEach((b, i) => {
+      tmpVec.fromArray(b.pos);
+      tmpQuat.setFromAxisAngle(tmpUpAxis, timeSec * 4 + i);
+      bombs.setMatrixAt(i, bombMatrix.compose(tmpVec, tmpQuat, bombScale.set(b.radiusM * 1.15, b.radiusM * 0.85, b.radiusM)));
+      if (b.melt === "brine") tmpColor.setRGB(0.7, 0.95, 1.1);
+      else tmpColor.setHex(computeUlgThermalColorHex(b.tempK, row, 0)).multiplyScalar(clamp((b.tempK / 1250) ** 3, 0.25, 4.5));
+      bombs.setColorAt(i, tmpColor);
+      if (puff) particles.emit({ pos: b.pos, vel: b.vel.map((x) => x * 0.12), life: 1.3, size: b.radiusM * 1.1, endSize: b.radiusM * 3.6, color: b.melt === "brine" ? [0.75, 0.86, 0.94] : [0.12, 0.1, 0.095], tempK: b.melt === "brine" ? 0 : Math.min(1500, b.tempK) });
+    });
+    bombs.count = Math.min(32, flying.length);
+    bombs.instanceMatrix.needsUpdate = true;
+    bombs.instanceColor.needsUpdate = true;
+  }
+
+  let shadowTurn = false;
+  const hiddenNow = [];
+  /**
+   * Hides models that stand wholly behind the planet for this one draw. The
+   * caller shows them again, because the game reads visibility as well.
+   */
+  function hideBeyondHorizon() {
+    hiddenNow.length = 0;
+    if (topology !== "sphere") return hiddenNow;
+    const solid = PLANET_RADIUS_M - 5; // lowest ground on the limb
+    const eye = camera.position.length();
+    if (eye <= solid) return hiddenNow;
+    const eyeReach = Math.acos(solid / eye);
+    for (const object of scene.children) {
+      if (!object.isGroup || !object.visible) continue;
+      const out = object.position.length();
+      if (out < solid) continue;
+      const top = out + (object.userData.heightM ?? 30);
+      if (object.position.angleTo(camera.position) > eyeReach + Math.acos(solid / top)) {
+        object.visible = false;
+        hiddenNow.push(object);
+      }
+    }
+    return hiddenNow;
+  }
+
+  // Loose soil, snow and ash cling. Solid rock and masonry bounce off.
+  const STICKY = { city: 0x5b4732, alpine: 0x4f4433, mars: 0x9a5230, ice: 0xcfe4ee, lunar: 0x8d8e92, volcanic: 0x2b2422 }[preset0.biome];
+  let grimeClock = 0;
+  /** Grains that touch a tank while in flight may stay on it. */
+  function soilTanks(dt, snapshot) {
+    grimeClock += dt;
+    if (grimeClock < 0.07 || !flora) return;
+    grimeClock = 0;
+    const st = store.getState();
+    const rows = [physics.getMaterial(), physics.getBuildingMaterial()];
+    const tanks = [
+      ...(st.alive && !(st.shieldHp > 0) ? [localVisual] : []),
+      ...bots.filter((b) => b.alive && !(b.shieldHp > 0)).map((b) => b.visual),
+      ...[...remoteVisuals.values()].filter((e) => e.alive).map((e) => e.visual),
+    ];
+    for (const visual of tanks) {
+      const at = visual.group.position.toArray();
+      let room = 4;
+      const touch = ({ pos, tempK, speed, sizeM, mat }) => {
+        if (room <= 0 || speed < 0.9) return;
+        const row = rows[mat] || rows[0];
+        const molten = tempK > row.tMelt * 0.82;
+        if (!molten && (mat !== 0 || !STICKY || Math.random() > 0.3)) return;
+        room -= 1;
+        visual.grime.stick(pos, { sizeM, tempK: molten ? tempK : 300, colorHex: STICKY, row, soft: !molten });
+      };
+      if (gpuDebris) gpuDebris.near(at, 1.3, touch);
+      else if (snapshot) {
+        for (let i = 0; i < snapshot.radii.length; i += 1) {
+          const pos = [snapshot.positions[i * 3], snapshot.positions[i * 3 + 1], snapshot.positions[i * 3 + 2]];
+          if (Math.hypot(pos[0] - at[0], pos[1] - at[1], pos[2] - at[2]) > 1.6) continue;
+          touch({ pos, tempK: snapshot.temperatures[i], speed: Math.hypot(snapshot.velocities[i * 3], snapshot.velocities[i * 3 + 1], snapshot.velocities[i * 3 + 2]), sizeM: snapshot.radii[i], mat: 0 });
+        }
+      }
+    }
+  }
+  const isWading = (p) => Boolean(waterSim) && waterSim.kind !== "lava" && waterSim.depthAt(tmpVec.copy(p).normalize().toArray()) > 0.18;
+
   const remoteVisuals = new Map();
   const targetMeshes = new Map();
   const fuelPodMeshes = new Map();
@@ -638,6 +814,8 @@ export function createObliterateArena({
   const tmpVec = new THREE.Vector3();
   const tmpColor = new THREE.Color();
   const tmpBlackbodyColor = new THREE.Color();
+  const bombMatrix = new THREE.Matrix4();
+  const bombScale = new THREE.Vector3();
   const tmpUpAxis = new THREE.Vector3(0, 0, 1);
 
   // 4. PeerCompute Multiplayer Runtime
@@ -900,6 +1078,7 @@ export function createObliterateArena({
   function rebuildWorldSurfaceGeometry() {
     if (surface) {
       surface.rebuild();
+      rebuildLandscape();
       world.cooling.value = physics.getThermalCoolingRate();
       lastAppliedTerrainVersion = physics.getTerrainVersion();
       syncTargetVisuals();
@@ -1365,15 +1544,18 @@ export function createObliterateArena({
   // The gun follows the mouse. A key or slider change holds until it moves again.
   const follow = { ndc: null, moved: false, atMs: 0, restMs: 0, settled: true, set: null, last: null, tank: new THREE.Vector3(), eye: new THREE.Vector3() };
 
-  function followPointer(nowMs) {
-    if (!follow.ndc || pointerOrbiting || userControlsActive || topology !== "sphere") return;
+  function followPointer(nowMs, now = false) {
+    if (!follow.ndc || topology !== "sphere") return;
+    if (!now && (pointerOrbiting || userControlsActive)) return;
     const st = store.getState();
-    if (!st.alive || nowMs - follow.atMs < 34) return;
+    if (!st.alive || (!now && nowMs - follow.atMs < 34)) return;
     const cfg = st.weaponConfig;
     if (!follow.moved && follow.set && (cfg.heading !== follow.set.heading || cfg.angle !== follow.set.angle || cfg.velocity !== follow.set.velocity)) return;
     const shellCam = followCamEnabled && physics.getProjectiles().length > 0;
     const shifted = follow.tank.distanceToSquared(localPos) > 0.01 || (!shellCam && follow.eye.distanceToSquared(camera.position) > 0.04);
-    const settle = !follow.settled && nowMs - follow.restMs > 160;
+    // Only a pointer that did not move this frame is at rest. Slow frames can
+    // be longer than the wait, and must not swallow a new position.
+    const settle = !follow.moved && !shifted && !follow.settled && nowMs - follow.restMs > 160;
     if (!follow.moved && !shifted && !settle) return;
     if (follow.moved || shifted) { follow.settled = false; follow.restMs = nowMs; }
     follow.atMs = nowMs;
@@ -1403,9 +1585,18 @@ export function createObliterateArena({
     onOrbitStateChange: (active) => {
       pointerOrbiting = Boolean(active);
     },
-    onTapPick: ({ ndcX, ndcY }) => {
+    onTapPick: ({ ndcX, ndcY, pointerType }) => {
       const st = store.getState();
       if (st.gameStatus !== "playing" || !st.alive) return;
+      if (pointerType === "mouse" && topology === "sphere") {
+        // The gun already points here, so a left click fires. Fine tuning done
+        // with keys or sliders since the last mouse move is kept.
+        follow.moved ||= !follow.ndc || Math.hypot(follow.ndc.ndcX - ndcX, follow.ndc.ndcY - ndcY) > 0.002;
+        follow.ndc = { ndcX, ndcY };
+        if (follow.moved) followPointer(performance.now(), true);
+        fireLocalWeapon();
+        return;
+      }
       const picked = pickWorldTargetAtNdc(ndcX, ndcY);
       if (picked) {
         aimAtWorldPoint(picked.point, picked.hitKind);
@@ -1948,7 +2139,7 @@ export function createObliterateArena({
   function updatePracticeBots(dt) {
     const now = Date.now();
     for (const bot of bots) {
-      bot.visual.updateEffects(now * 0.001);
+      bot.visual.updateEffects(now * 0.001, isWading(bot.visual.group.position));
       if (!bot.alive) {
         if (initialFiringMode === FIRING_MODES.REALTIME && bot.respawnAtMs > 0 && now >= bot.respawnAtMs) {
           const spawn = physics.getSpawnForSlot(Math.floor(Math.random() * 8), 8);
@@ -2215,7 +2406,7 @@ export function createObliterateArena({
     });
     gpuDebris = solver;
     // The CPU cloud stays for the validated frame, but no longer has to carry it.
-    physics.setBlastDetail(Math.min(1, tier.blastDetail));
+    physics.setBlastDetail(Math.min(2, tier.blastDetail));
   }
 
   function burstNewCraters() {
@@ -2233,7 +2424,7 @@ export function createObliterateArena({
         const speedMS = Math.min(c.explosion?.ejectaSpeedMS || 8, Math.sqrt(2 * physics.getSurfaceGravity() * PLANET_RADIUS_M) * 0.62);
         gpuDebris.blast({ pos: c.worldPos, radiusM: c.radiusM * 1.3, speedMS: speedMS * 0.6, heatK: 250 });
         if (!aloft && !wet) {
-          pourDebris({ pos: c.dir.map((v) => v * (r + 0.15)), up: c.dir, count: Math.round(clamp(c.radiusM ** 2 * 75, 700, 8000)), spreadM: c.radiusM * 0.7, speedMS, tempK: c.isDirtAdd ? preset0.ambientTempK : Math.min(3400, c.tempK), mat: 0 });
+          pourDebris({ pos: c.dir.map((v) => v * (r + 0.15)), up: c.dir, count: Math.round(clamp(c.radiusM ** 2 * 150, 1500, 14000)), spreadM: c.radiusM * 0.7, speedMS, tempK: c.isDirtAdd ? preset0.ambientTempK : Math.min(3400, c.tempK), mat: 0 });
         }
       }
     }
@@ -2460,7 +2651,15 @@ export function createObliterateArena({
       if (event.kind !== "crack") blastFx.burst({ position: event.pos, normal: n, crater: { radiusM: 1.1 + event.sizeM, isDirtAdd: true }, groundColor: masonryColor });
       if (event.kind === "crush") pourDebris({ pos: event.pos, up: n, count: 260, spreadM: event.sizeM, speedMS: 3.2, tempK: 420, mat: 1 });
     }
+    drawVolcanoes(dt, timeSec);
     stepGpuDebris(dt);
+    reshapeLandscape();
+    if (waterSim?.step(dt)) waterView.update();
+    flora?.step(dt, {
+      wind: physics.getWind(),
+      tanks: [localPos.toArray(), ...bots.filter((b) => b.alive).map((b) => b.position), ...[...remoteVisuals.values()].filter((e) => e.alive).map((e) => e.currentPos.toArray())],
+    });
+    soilTanks(dt, vfSnap);
     if (puffNow) {
       const st = store.getState();
       if (st.alive) tankWear(localVisual, st.hp, localMech);
@@ -2550,7 +2749,7 @@ export function createObliterateArena({
     const timeSec = nowMs * 0.001;
     const st = store.getState();
 
-    localVisual.updateEffects(timeSec);
+    localVisual.updateEffects(timeSec, isWading(localPos));
 
     // Handle Realtime respawn countdown
     if (!st.alive && respawnTargetMs > 0 && st.gameStatus === "playing") {
@@ -2648,7 +2847,7 @@ export function createObliterateArena({
 
       // Smoothly interpolate remote multiplayer tanks
       for (const entry of remoteVisuals.values()) {
-        entry.visual.updateEffects(timeSec);
+        entry.visual.updateEffects(timeSec, isWading(entry.currentPos));
         entry.currentPos.lerp(entry.targetPos, clamp(dt * 12, 0.08, 0.55));
         entry.visual.group.position.copy(entry.currentPos);
         orientMeshOnWorld(entry.visual.group, entry.visual.group.position, topology, null, 0);
@@ -2780,8 +2979,14 @@ export function createObliterateArena({
     }
     fillLight.position.copy(camera.position).setLength(PLANET_RADIUS_M * 2).addScaledVector(camera.up, 110);
     // A machine without a GPU cannot afford full-screen passes.
+    const beyond = hideBeyondHorizon();
+    if (tier.name === "low") {
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = (shadowTurn = !shadowTurn);
+    }
     if (plainRender) renderer.render(scene, camera);
     else composer.render();
+    for (const object of beyond) object.visible = true;
     if (shaking) camera.position.copy(prevCamPos);
   };
 
@@ -2971,6 +3176,10 @@ export function createObliterateArena({
         graphics: { tier: tier.name, pixelRatio: governor.ratio, calls: renderer.info.render.calls },
         blastPlumes: physics.getBlastPlumes().length,
         gpuDebris: gpuDebris ? gpuDebris.getFrame().count : null,
+        floatingDebris: gpuDebris ? gpuDebris.countFloating() : 0,
+        flora: flora?.getStats() || null,
+        water: waterSim ? { wetCells: waterSim.getWet().length, volumeM3: waterSim.volume() } : null,
+        grime: localVisual.grime.count(),
         looseBodies: physics.getStructureBodies().length,
         tankParts: { ...localMech.parts },
         fromUlgmb01: Boolean(materialProfile?.fromUlgmb01),
@@ -3014,6 +3223,13 @@ export function createObliterateArena({
         id: b.id, floors: b.floors, intactFloors: b.intactFloors, standing: b.cells.reduce((n, c) => n + c, 0),
         middle: toWorld(b, [b.width * 0.5, b.floors * b.floorHeight * 0.3, 0]),
       })),
+      getRivers: () => {
+        const sphere = waterSphere();
+        const h = physics.getHydrology();
+        return h ? { paths: h.springs.map((r) => r.path.map((i) => [...sphere.directions.subarray(i * 3, i * 3 + 3)])), lakes: h.lakes.map((l) => l.dir) } : null;
+      },
+      getVolcanoes: () => physics.getVolcanoes().map((v) => ({ dir: v.dir, heightM: v.heightM, activity: v.activity })),
+      waterDepthAt: (dir) => waterSim?.depthAt(dir) ?? 0,
       lookFrom: (position) => { camera.position.fromArray(position); controls.update(); },
       selectWeapon: (id) => {
         if (WEAPON_CATALOG[id]) store.getState().setWeapon(id);
@@ -3104,6 +3320,9 @@ export function createObliterateArena({
       window.removeEventListener("pageshow", handlePageShow);
       renderer.domElement.removeEventListener("webglcontextlost", handleContextLost);
       wreckage.dispose();
+      bombs.dispose();
+      flora?.dispose();
+      waterView?.dispose();
       debrisView.dispose();
       gpuDebris?.dispose();
       gpuDebris = null;
