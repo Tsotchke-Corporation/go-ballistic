@@ -4,6 +4,21 @@ Concise reverse-chronological record of durable progress, architectural
 decisions, and pivots for **Go Ballistic**. Detailed per-branch histories live
 under `plan/log/detail/`.
 
+## 2026-12-22 — Verified `/docs` GitHub Pages build & deployment closeout (`feature/gh-pages-build`)
+
+- Rebuilt static GitHub Pages output in `docs/` (`npm run build`), confirming
+  a byte-for-byte match with the `master` bundle (`index-B2rFAstW.js`,
+  `index-CuWjHPOX.css`, `materials.ulgmb01`, `relay-config.json`, `.nojekyll`,
+  and local artwork/fonts).
+- Re-verified all five project completion gates (`verify:submodules`,
+  `test:run` 80/80, `lint`, `build`, two-tab headless Chrome `test:e2e`), plus
+  the ICC source constraints (`gb-structure`), behavioral architecture model
+  (`go-ballistic-ulg`), and 7/7 strict completion oracle (`orbital-art-ulg`).
+- Archived `plan/todo/orbital-art.md` to `plan/todo/done/orbital-art.md`,
+  merged to `master`, and confirmed live GitHub Pages deployment at
+  `https://tsotchke-corporation.github.io/go-ballistic/`.
+- Detail log: `plan/log/detail/feature--gh-pages-build.md`.
+
 ## 2026-12-22 — Orbital graphics and ULG motion (`feature/orbital-art`)
 
 - Replaced the splash with the illustrated menu, updated the combat HUD
