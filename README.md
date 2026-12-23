@@ -61,18 +61,20 @@ git submodule update --init --recursive
 
 | Input | Action |
 | --- | --- |
-| `W` `A` `S` `D` / Joystick | Drive tank across terrain, roofs, and spherical planets |
-| Mouse Drag + Wheel | Orbit and zoom 3D battlefield camera |
-| `Q` / `E` | Turret azimuth |
-| `R` / `F` | Barrel elevation |
-| `T` / `G` | Firing power |
+| Click / Tap Battlefield | Aim cannon at the selected 3D point via ULG preview (never auto-fires) |
+| Mouse Drag + Wheel / 1-Finger Drag + Pinch | Orbit & zoom 3D battlefield without shifting aim |
+| Hold `W` `A` `S` `D` / Analog Stick | Drive tank across terrain, roofs, and spherical planets (release stops) |
+| `Q` / `E` or `←` / `→` | Turret azimuth (`Shift` fine, `Ctrl` coarse) |
+| `R` / `F` or `↑` / `↓` | Barrel elevation (`Shift` fine, `Ctrl` coarse) |
+| `T` / `G` or `+` / `-` | Firing power (`Shift` fine, `Ctrl` coarse) |
 | `1`–`9` or `[` / `]` | Switch weapons |
-| `Space` | Fire / Lock synchronous volley shot |
+| `Space` / Fire Button | Deliberate fire / Lock synchronous volley shot |
 | `V` | Activate owned shield |
 | `B` | Use Battery Pack (+40 HP) |
 | `C` | Center camera on your tank |
 | `Tab` | PeerCompute mesh roster & scoreboard |
-| `H` / `Esc` | Controls help / Pause menu |
+| `M` | Mute / unmute music |
+| `H` / `Esc` | Controls help / Close overlay or Pause menu |
 
 ## Verification & GitHub Pages build (`/docs`)
 

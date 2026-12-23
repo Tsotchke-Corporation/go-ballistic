@@ -4,6 +4,26 @@ Concise reverse-chronological record of durable progress, architectural
 decisions, and pivots for **Go Ballistic**. Detailed per-branch histories live
 under `plan/log/detail/`.
 
+## 2026-12-22 — Click/tap-to-aim on ULG, world-stable camera, analog drive & touch polish (`feature/arena-controls`)
+
+- Added pure read-only ULG click/tap-to-aim solver (`src/engine/ulgAimSolver.js`)
+  using `predictTrajectory()` with world-stable tangent coordinates, 3D wind
+  compensation, laser line-of-sight aiming, and strict `getMaxVelocityCap()`
+  enforcement without auto-firing.
+- Added `src/renderer/arenaInputController.js` and updated
+  `src/renderer/ObliterateArenaScene.js` so orbiting/zooming never shifts aimed
+  trajectories, spherical follow-cam parallel-transports `camera.up`, and
+  single-pointer clicks/taps cleanly separate from orbit drags and pinch zoom.
+- Upgraded `src/App.jsx` + `src/App.css` with pointer-capture analog joystick
+  driving, blur/pause release safety, Arrow/`+/-` aim keys (`Shift` fine,
+  `Ctrl` coarse), focus-safe deliberate `Space` firing, `aria-live` aim lock
+  announcements, and overlap-free 390×844 phone layout.
+- Added `tests/unit/engine/ulgAimSolver.test.js` (9/9 test files, 87/87 tests),
+  extended `scripts/verify-multiplayer-e2e.mjs` for desktop + phone touch
+  controls, rebuilt `docs/`, passed all 5 gates and 7/7 ICC completion oracle,
+  and merged/deployed on `master`.
+- Detail log: `plan/log/detail/feature--arena-controls.md`.
+
 ## 2026-12-22 — Verified `/docs` GitHub Pages build & deployment closeout (`feature/gh-pages-build`)
 
 - Rebuilt static GitHub Pages output in `docs/` (`npm run build`), confirming

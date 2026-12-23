@@ -11,10 +11,15 @@ gates below before integration into `master`.
 | 2. Unit & deterministic P2P tests | `npm run test:run` | Scorched Earth arsenal/economy, ULG 2.0 `ULGMB01` bank & dual-topology physics, PeerCompute multi-peer sync/failover, Zustand store, and combat/physics math |
 | 3. Lint | `npm run lint` | Clean ESLint pass across `src/`, `scripts/`, and `tests/` with zero errors |
 | 4. Production build | `npm run build` | Self-contained GitHub Pages bundle in `docs/` (`index.html`, `.nojekyll`, `materials.ulgmb01`, `relay-config.json`, `assets/`) |
-| 5. Two-tab browser E2E | `npm run test:e2e` | Real headless Chrome two-tab session against `docs/` verifying 3D WebGL render, `ULGMB01` SHA-256 integrity, 2-pilot discovery, Armory purchase, shield activation, radial building alignment, synchronized Baby Nuke crater and debris, shielded phone HUD layout, menu navigation, chat delivery, and zero console/page errors |
+| 5. Two-tab browser E2E | `npm run test:e2e` | Real headless Chrome two-tab session against `docs/` verifying 3D WebGL render, `ULGMB01` SHA-256 integrity, 2-pilot discovery, desktop click-to-aim/orbit/zoom/keyboard/drive-release/focus-safe fire, Armory purchase, shield activation, radial building alignment, synchronized Baby Nuke crater and debris, 390×844 phone touch tap-to-aim/analog stick/shielded HUD layout, menu navigation, chat delivery, and zero console/page errors |
 
 ## Test suites (`tests/unit/`)
 
+- `tests/unit/engine/ulgAimSolver.test.js` — world-stable tangent round-trips,
+  ULG wind/gravity click-to-aim vs live flight parity without state mutation,
+  damage-capped power enforcement, Plasma Laser line-of-sight aiming, tap vs
+  drag/pinch gesture classification, deadzoned analog stick clamping, and
+  pole-crossing camera `up` parallel transport.
 - `tests/unit/engine/ulgMotion.test.js` checks the ULG reference step, live
   flight against the sight, laser contact without side effects, surface
   contact for rollers and napalm, knockback and parachute deployment.
