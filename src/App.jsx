@@ -618,11 +618,16 @@ function App() {
           <span className="pill-sep">·</span>
           <span className="pill-ulg">
             ULG2 {ulgTelemetry?.materialSymbol || "Concrete"}
+            {ulgTelemetry?.buildingMaterialSymbol && ulgTelemetry.buildingMaterialSymbol !== ulgTelemetry.materialSymbol
+              ? `/${ulgTelemetry.buildingMaterialSymbol}`
+              : ""}
             {ulgTelemetry?.totalBuildings > 0
               ? ` · ${ulgTelemetry.intactBuildings}/${ulgTelemetry.totalBuildings} bldgs`
               : ""}
             {" · "}
             {ulgTelemetry?.craterCount ?? 0} craters
+            {ulgTelemetry?.peakShockGPa > 0 ? ` · ${ulgTelemetry.peakShockGPa.toFixed(1)} GPa` : ""}
+            {ulgTelemetry?.ejectaCount > 0 ? ` · ${ulgTelemetry.ejectaCount} MPM` : ""}
             {ulgTelemetry?.receipt?.rlvrPass ? " · RLVR ✓" : ""}
           </span>
         </div>
@@ -685,7 +690,11 @@ function App() {
         {ulgTelemetry && (
           <div className="hud-phys-sub">
             {ulgTelemetry.planetName} (360° Planet) ·{" "}
-            {ulgTelemetry.gravityMS2.toFixed(1)} m/s² · {gpuStats?.available ? "WebGPU" : "WebGL"}
+            {ulgTelemetry.gravityMS2.toFixed(1)} m/s² ·{" "}
+            {ulgTelemetry.peakCraterTempK > ulgTelemetry.ambientTempK + 40
+              ? `${ulgTelemetry.peakCraterTempK} K · `
+              : ""}
+            {gpuStats?.mode || (gpuStats?.available ? "WebGPU" : "ULG2-MPM")}
           </div>
         )}
       </div>

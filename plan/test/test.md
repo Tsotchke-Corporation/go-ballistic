@@ -15,11 +15,17 @@ gates below before integration into `master`.
 
 ## Test suites (`tests/unit/`)
 
+- `tests/unit/engine/ulgMpmBlastEngine.test.js` — ULG 2.0 impedance-matched
+  Mie–Grüneisen Rankine–Hugoniot impacts, Helmholtz Phase EOS sound speed,
+  optical complex-refractive-index laser ablation, structural yield/spall
+  building fracture, `B4C` tank shock impulse, dormant-zero 3D quadratic
+  B-spline MLS-MPM P2G→Grid→G2P continuum stepping, ocean-quench steam plumes,
+  Planck blackbody incandescence, read-only `ViewFrameDescriptor` MPM particle
+  streaming, and WebGPU CPU fallback.
 - `tests/unit/engine/ulgPlanetaryPhysics.test.js` — `ULGMB01` binary catalog
   integrity across all 8 worlds, 16 Scorched Earth weapons & 9 accessories,
-  economy payouts, dual-topology (`terrain` & `sphere`) cratering, building
-  collapse, 3D wind, RLVR conservation receipts, and `ViewFrameDescriptor`
-  validation.
+  economy payouts, 360° tiny-planet cratering & building collapse, 3D wind,
+  RLVR conservation receipts, and `ViewFrameDescriptor` validation.
 - `tests/unit/net/obliterateMultiplayer.test.js` — Deterministic in-memory bus
   multi-peer synchronization, `SpatialTileLeaseBroker` authority failover, turn
   and synchronous volley coordination, crater/building ledger replication, and

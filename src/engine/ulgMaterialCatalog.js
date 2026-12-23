@@ -14,6 +14,7 @@
 
 import { OpfsMaterialBank } from "@ulg-core/pkg/opfsMaterialBank.js";
 import { DEFAULT_IRON_ROW } from "@ulg-core/pkg/operators.js";
+import { deriveMieGruneisenShockParams } from "@ulg-src/runtime/material/gruneisenEos.js";
 import {
   createStandardOpticalDescriptors,
   evaluateOpticalRgbBands,
@@ -34,6 +35,8 @@ export const PLANET_PRESETS = Object.freeze({
     topology: "sphere",
     biome: "city",
     materialSymbol: "Concrete",
+    buildingMaterialSymbol: "Concrete",
+    seaMaterialSymbol: "H2O",
     opticalId: "silicon-crystal",
     gravityMultiplier: 1.0,
     maxWindMS: 14,
@@ -62,6 +65,8 @@ export const PLANET_PRESETS = Object.freeze({
     topology: "sphere",
     biome: "alpine",
     materialSymbol: "Ballast",
+    buildingMaterialSymbol: "Ballast",
+    seaMaterialSymbol: "H2O",
     opticalId: "water-liquid",
     gravityMultiplier: 0.96,
     maxWindMS: 18,
@@ -90,6 +95,8 @@ export const PLANET_PRESETS = Object.freeze({
     topology: "sphere",
     biome: "foundry",
     materialSymbol: "SerpentiniteSteel",
+    buildingMaterialSymbol: "SerpentiniteSteel",
+    seaMaterialSymbol: "FLiBe",
     opticalId: "iron-alpha",
     gravityMultiplier: 1.12,
     maxWindMS: 10,
@@ -121,6 +128,8 @@ export const PLANET_PRESETS = Object.freeze({
     topology: "sphere",
     biome: "iron",
     materialSymbol: "Fe97Ni3",
+    buildingMaterialSymbol: "Fe70Cr19Ni11",
+    seaMaterialSymbol: null,
     opticalId: "iron-alpha",
     gravityMultiplier: 1.0,
     maxWindMS: 9,
@@ -146,6 +155,8 @@ export const PLANET_PRESETS = Object.freeze({
     topology: "sphere",
     biome: "mars",
     materialSymbol: "Fe2O3_enamel",
+    buildingMaterialSymbol: "Fe2O3_enamel",
+    seaMaterialSymbol: null,
     opticalId: "iron-alpha",
     gravityMultiplier: 0.48,
     maxWindMS: 16,
@@ -171,6 +182,8 @@ export const PLANET_PRESETS = Object.freeze({
     topology: "sphere",
     biome: "ice",
     materialSymbol: "H2O",
+    buildingMaterialSymbol: "H2O",
+    seaMaterialSymbol: "H2O",
     opticalId: "water-liquid",
     gravityMultiplier: 0.34,
     maxWindMS: 7,
@@ -199,6 +212,8 @@ export const PLANET_PRESETS = Object.freeze({
     topology: "sphere",
     biome: "volcanic",
     materialSymbol: "Firebrick",
+    buildingMaterialSymbol: "Firebrick",
+    seaMaterialSymbol: "FLiBe",
     opticalId: "silicon-crystal",
     gravityMultiplier: 1.18,
     maxWindMS: 13,
@@ -228,6 +243,8 @@ export const PLANET_PRESETS = Object.freeze({
     topology: "sphere",
     biome: "lunar",
     materialSymbol: "Ballast",
+    buildingMaterialSymbol: "Zr97_5Nb2_5",
+    seaMaterialSymbol: null,
     opticalId: "silicon-crystal",
     gravityMultiplier: 0.28,
     maxWindMS: 0, // True vacuum — zero wind!
@@ -389,7 +406,214 @@ const FALLBACK_MATERIALS = Object.freeze({
     roughness: 0.38,
     albedoRgb: [0.28, 0.38, 0.44],
   },
+  Fe70Cr19Ni11: {
+    ...DEFAULT_IRON_ROW,
+    symbol: "Fe70Cr19Ni11",
+    name: "304 Stainless Steel",
+    rho0: 7900,
+    kVol: 1.6e11,
+    muShear: 7.7e10,
+    yieldSigma: 2.9e8,
+    tMelt: 1700,
+    tBoil: 3100,
+    cp: 500,
+    kTh: 16.2,
+    dhFus: 270000,
+    metallic: 0.94,
+    roughness: 0.28,
+    albedoRgb: [0.68, 0.72, 0.78],
+  },
+  Zr97_5Nb2_5: {
+    ...DEFAULT_IRON_ROW,
+    symbol: "Zr97_5Nb2_5",
+    name: "Zirconium-Niobium Alloy",
+    rho0: 6804,
+    kVol: 1.108e11,
+    muShear: 5.1e10,
+    yieldSigma: 2.293e8,
+    tMelt: 2021,
+    tBoil: 4400,
+    cp: 285,
+    kTh: 21.5,
+    dhFus: 220000,
+    metallic: 0.9,
+    roughness: 0.3,
+    albedoRgb: [0.64, 0.67, 0.72],
+  },
+  B4C: {
+    ...DEFAULT_IRON_ROW,
+    symbol: "B4C",
+    name: "Boron Carbide Armor",
+    rho0: 2484.7,
+    kVol: 1.6e11,
+    muShear: 1.1e11,
+    yieldSigma: 4.2e8,
+    tMelt: 2822,
+    tBoil: 3773,
+    cp: 942.9,
+    kTh: 35.0,
+    dhFus: 650000,
+    metallic: 0.12,
+    roughness: 0.42,
+    albedoRgb: [0.2, 0.24, 0.28],
+  },
+  TungstenFilament: {
+    ...DEFAULT_IRON_ROW,
+    symbol: "TungstenFilament",
+    name: "Tungsten Penetrator",
+    rho0: 17622,
+    kVol: 2.454e11,
+    muShear: 1.28e11,
+    yieldSigma: 5.669e8,
+    tMelt: 3679,
+    tBoil: 5828,
+    cp: 134,
+    kTh: 173,
+    dhFus: 192000,
+    metallic: 0.96,
+    roughness: 0.25,
+    albedoRgb: [0.48, 0.5, 0.55],
+  },
+  UO2: {
+    ...DEFAULT_IRON_ROW,
+    symbol: "UO2",
+    name: "Uranium Dioxide Core",
+    rho0: 11245,
+    kVol: 1.038e11,
+    muShear: 5.2e10,
+    yieldSigma: 1.988e8,
+    tMelt: 3048,
+    tBoil: 3815,
+    cp: 235,
+    kTh: 8.6,
+    dhFus: 275000,
+    metallic: 0.38,
+    roughness: 0.45,
+    albedoRgb: [0.32, 0.46, 0.38],
+  },
+  FLiBe: {
+    ...DEFAULT_IRON_ROW,
+    symbol: "FLiBe",
+    name: "Molten FLiBe Salt",
+    rho0: 1940,
+    kVol: 1.8e10,
+    muShear: 3.0e8,
+    yieldSigma: 2.2e7,
+    tMelt: 732,
+    tBoil: 1703,
+    cp: 2386,
+    kTh: 1.1,
+    dhFus: 448000,
+    metallic: 0.04,
+    roughness: 0.2,
+    albedoRgb: [0.95, 0.42, 0.12],
+  },
+  REBCO: {
+    ...DEFAULT_IRON_ROW,
+    symbol: "REBCO",
+    name: "REBCO Superconductor",
+    rho0: 6380,
+    kVol: 1.2e11,
+    muShear: 5.5e10,
+    yieldSigma: 4.0e8,
+    tMelt: 1280,
+    tBoil: 2400,
+    cp: 430,
+    kTh: 14.0,
+    dhFus: 260000,
+    metallic: 0.72,
+    roughness: 0.24,
+    albedoRgb: [0.1, 0.88, 0.76],
+  },
+  Fe: {
+    ...DEFAULT_IRON_ROW,
+    symbol: "Fe",
+    name: "Iron",
+    metallic: 0.96,
+    roughness: 0.26,
+    albedoRgb: [0.56, 0.58, 0.62],
+  },
 });
+
+/** Physical ULGMB01 warhead material symbol for each Scorched Earth weapon */
+export const WEAPON_WARHEAD_MATERIALS = Object.freeze({
+  "baby-missile": "Fe",
+  missile: "Fe",
+  "baby-nuke": "UO2",
+  nuke: "UO2",
+  mirv: "TungstenFilament",
+  "deaths-head": "UO2",
+  "funky-bomb": "FLiBe",
+  leapfrog: "Fe",
+  roller: "Fe",
+  "heavy-roller": "TungstenFilament",
+  napalm: "FLiBe",
+  "hot-napalm": "FLiBe",
+  laser: "TungstenFilament",
+  digger: "TungstenFilament",
+  "dirt-ball": "Ballast",
+  riot: "TungstenFilament",
+});
+
+export function getWeaponWarheadSymbol(weaponId) {
+  return WEAPON_WARHEAD_MATERIALS[weaponId] || "Fe";
+}
+
+function normalizeMaterialRow(rec, fallbackRow) {
+  const base = fallbackRow || FALLBACK_MATERIALS.Concrete;
+  if (!rec || !Number.isFinite(rec.rho0) || rec.rho0 <= 0) {
+    return Object.freeze({ ...base });
+  }
+  const rho0 = Number(rec.rho0) || base.rho0;
+  const kVol = Number(rec.kVol) > 1e6 ? Number(rec.kVol) : base.kVol;
+  const muShear = Number(rec.muShear) > 1e5 ? Number(rec.muShear) : base.muShear;
+  const yieldSigma = Number(rec.yieldSigma) > 1e5 ? Number(rec.yieldSigma) : base.yieldSigma;
+  const cp = Number(rec.cp) > 50 ? Number(rec.cp) : base.cp;
+  const tMelt = Number(rec.tMelt) > 50 ? Number(rec.tMelt) : base.tMelt;
+  const tBoil = Number(rec.tBoil) > tMelt ? Number(rec.tBoil) : Math.max(tMelt + 400, base.tBoil);
+  const kTh = Number(rec.kTh) > 0.05 ? Number(rec.kTh) : base.kTh;
+  const dhFus = Number(rec.dhFus) > 0 ? Number(rec.dhFus) : base.dhFus;
+  const metallic = Number.isFinite(rec.metallic) ? rec.metallic : base.metallic;
+  const roughness = Number.isFinite(rec.roughness) ? rec.roughness : base.roughness;
+  const albedoRgb =
+    Array.isArray(rec.albedoRgb) && rec.albedoRgb.length === 3 ? rec.albedoRgb : base.albedoRgb;
+  return Object.freeze({
+    ...base,
+    ...rec,
+    rho0,
+    kVol,
+    muShear,
+    yieldSigma,
+    cp,
+    tMelt,
+    tBoil,
+    kTh,
+    dhFus,
+    metallic,
+    roughness,
+    albedoRgb,
+  });
+}
+
+export function deriveMaterialHugoniot(matRow) {
+  const m = matRow || FALLBACK_MATERIALS.Concrete;
+  const mu = Math.max(1e6, Number(m.muShear) || 2e10);
+  const kVol = Math.max(1e8, Number(m.kVol) || 4e10);
+  const pughRatio = kVol / mu;
+  return deriveMieGruneisenShockParams({
+    bulkModulusPa: kVol,
+    densityKgPerM3: m.rho0,
+    pughRatio,
+    isMetal: (Number(m.metallic) || 0) >= 0.45,
+    meltTempK: m.tMelt,
+    boilTempK: m.tBoil,
+    heatCapacityJPerKgK: m.cp,
+  });
+}
+
+export function getFallbackMaterialRow(symbol = "Concrete") {
+  return FALLBACK_MATERIALS[symbol] || FALLBACK_MATERIALS.Concrete;
+}
 
 let cachedBankPromise = null;
 let cachedResolvedBank = null;
@@ -458,27 +682,39 @@ export async function loadUlgMaterialBank({
   return loader;
 }
 
-export async function resolvePlanetMaterialProfile(planetId = "metro-city", bankHandle = null) {
-  const preset = PLANET_PRESETS[planetId] || PLANET_PRESETS["metro-city"];
-  const loaded = bankHandle || (await loadUlgMaterialBank());
-
-  let row = FALLBACK_MATERIALS[preset.materialSymbol] || FALLBACK_MATERIALS.Concrete;
-  let fromUlgmb01 = false;
-
-  if (loaded?.bank && typeof loaded.bank.getMaterial === "function") {
+async function fetchMaterialFromBank(bank, symbol) {
+  const fallback = FALLBACK_MATERIALS[symbol] || FALLBACK_MATERIALS.Concrete;
+  if (bank && typeof bank.getMaterial === "function") {
     try {
-      const rec = await loaded.bank.getMaterial(preset.materialSymbol);
+      const rec = await bank.getMaterial(symbol);
       if (rec && Number.isFinite(rec.rho0) && rec.rho0 > 0) {
-        row = {
-          ...rec,
-          yieldSigma: rec.yieldSigma > 1e5 ? rec.yieldSigma : 1.8e7,
-          muShear: rec.muShear > 1e5 ? rec.muShear : 3.5e8,
-        };
-        fromUlgmb01 = true;
+        return { row: normalizeMaterialRow(rec, fallback), fromBank: true };
       }
     } catch {
       // keep fallback row
     }
+  }
+  return { row: Object.freeze({ ...fallback }), fromBank: false };
+}
+
+export async function resolvePlanetMaterialProfile(planetId = "metro-city", bankHandle = null) {
+  const preset = PLANET_PRESETS[planetId] || PLANET_PRESETS["metro-city"];
+  const loaded = bankHandle || (await loadUlgMaterialBank());
+  const bank = loaded?.bank || null;
+
+  const crustRes = await fetchMaterialFromBank(bank, preset.materialSymbol);
+  const bldgRes = await fetchMaterialFromBank(bank, preset.buildingMaterialSymbol || preset.materialSymbol);
+  const seaRes = preset.seaMaterialSymbol
+    ? await fetchMaterialFromBank(bank, preset.seaMaterialSymbol)
+    : { row: null, fromBank: false };
+  const armorRes = await fetchMaterialFromBank(bank, "B4C");
+  const shieldRes = await fetchMaterialFromBank(bank, "REBCO");
+
+  const warheadSymbols = ["Fe", "TungstenFilament", "UO2", "FLiBe", "Ballast"];
+  const warheadMaterials = {};
+  for (const sym of warheadSymbols) {
+    const res = await fetchMaterialFromBank(bank, sym);
+    warheadMaterials[sym] = res.row;
   }
 
   const stdOptics = createStandardOpticalDescriptors();
@@ -486,10 +722,23 @@ export async function resolvePlanetMaterialProfile(planetId = "metro-city", bank
     stdOptics.find((d) => d.id === preset.opticalId) || stdOptics[1];
   const opticalBands = evaluateOpticalRgbBands(opticalDescriptor);
 
+  const hugoniot = deriveMaterialHugoniot(crustRes.row);
+  const buildingHugoniot = deriveMaterialHugoniot(bldgRes.row);
+  const armorHugoniot = deriveMaterialHugoniot(armorRes.row);
+
   return Object.freeze({
     preset,
-    material: Object.freeze({ ...row }),
-    fromUlgmb01,
+    material: crustRes.row,
+    crustMaterial: crustRes.row,
+    buildingMaterial: bldgRes.row,
+    seaMaterial: seaRes.row,
+    tankArmorMaterial: armorRes.row,
+    shieldCoilMaterial: shieldRes.row,
+    warheadMaterials: Object.freeze(warheadMaterials),
+    hugoniot,
+    buildingHugoniot,
+    armorHugoniot,
+    fromUlgmb01: crustRes.fromBank,
     bankSha256Hex: loaded?.sha256Hex || null,
     bankSource: loaded?.source || "fallback-inline",
     bankRecordCount: loaded?.recordCount || 0,

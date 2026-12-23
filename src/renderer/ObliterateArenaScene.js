@@ -22,6 +22,14 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { RenderPixelatedPass } from "three/examples/jsm/postprocessing/RenderPixelatedPass";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass";
 import {
+  ULG_PHASE_CODES,
+  getInternalViewSnapshots,
+} from "@ulg-view/renderContract.js";
+import {
+  INCANDESCENCE_THRESHOLD_K,
+  incandescenceFactor,
+} from "@ulg-src/runtime/material/radiationClosure.js";
+import {
   PLANET_RADIUS_M,
   TANK_RADIUS_M,
   TERRAIN_HALF_SPAN_M,
@@ -30,6 +38,10 @@ import {
   computeMuzzleSpeedMS,
   createUlgPlanetaryEngine,
 } from "../engine/ulgPlanetaryPhysics.js";
+import {
+  MAX_MPM_PARTICLES,
+  computeUlgThermalColorHex,
+} from "../engine/ulgMpmBlastEngine.js";
 import {
   WEAPON_CATALOG,
   getPlanetPreset,
@@ -520,13 +532,13 @@ export function createObliterateArena({
   const projectileMeshes = new Map();
   const napalmMeshes = new Map();
   const laserMeshes = new Map();
-  const shockwaves = [];
+  const shockFrontVisuals = new Map();
   const bots = [];
 
-  // Pooled ULG2 ejecta instanced mesh (1 draw call!)
-  const ejectaGeo = new THREE.IcosahedronGeometry(0.35, 0);
+  // Pooled ULG 2.0 MLS-MPM continuum instanced mesh driven strictly by read-only ViewFrameDescriptor!
+  const ejectaGeo = new THREE.IcosahedronGeometry(0.36, 0);
   const ejectaMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const ejectaInstanced = new THREE.InstancedMesh(ejectaGeo, ejectaMat, 420);
+  const ejectaInstanced = new THREE.InstancedMesh(ejectaGeo, ejectaMat, MAX_MPM_PARTICLES);
   ejectaInstanced.count = 0;
   ejectaInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   scene.add(ejectaInstanced);
@@ -536,6 +548,8 @@ export function createObliterateArena({
   const tmpScale = new THREE.Vector3();
   const tmpVec = new THREE.Vector3();
   const tmpColor = new THREE.Color();
+  const tmpBlackbodyColor = new THREE.Color();
+  const tmpUpAxis = new THREE.Vector3(0, 0, 1);
 
   // 4. PeerCompute Multiplayer Runtime
   const multiplayer = createObliterateMultiplayer({
@@ -575,9 +589,20 @@ export function createObliterateArena({
     },
     onImpactCrater: (msg) => {
       if (msg.crater) {
-        physics.applyCraterStamp(msg.crater);
-        gpuAccel?.dispatchImpactShockwave?.(msg.crater, 1 / 60);
-        if (msg.position) spawnExplosionVisual(msg.position, msg.weaponId);
+        const applied = physics.applyCraterStamp(msg.crater);
+        gpuAccel?.dispatchImpactShockwave?.(
+          applied || msg.crater,
+          1 / 60,
+          physics.getHugoniot(),
+        );
+        if (msg.position) {
+          triggerBlastFlashAndShake(
+            msg.position,
+            applied?.shockPressureGPa ?? msg.crater?.shockPressureGPa,
+            applied?.flashColorHex ?? msg.crater?.flashColorHex,
+            msg.weaponId,
+          );
+        }
       }
       if (Array.isArray(msg.collapsedBuildings)) {
         physics.applyBuildingStateList(msg.collapsedBuildings);
@@ -773,6 +798,7 @@ export function createObliterateArena({
   /** Rebuild terrain heightfield or spherical planet geometry + ULG2 Stefan melt colors */
   function rebuildWorldSurfaceGeometry() {
     const curPreset = physics.getPreset();
+    const crustMat = physics.getMaterial();
     const baseCol = new THREE.Color(curPreset.baseColorHex);
     const rimCol = new THREE.Color(curPreset.rimColorHex);
     const lavaCol = new THREE.Color(curPreset.lavaColorHex);
@@ -802,8 +828,18 @@ export function createObliterateArena({
         if (sample.charFrac > 0.05) {
           tmpColor.lerp(charCol, clamp(sample.charFrac * 0.72, 0, 0.78));
         }
-        if (sample.meltFrac > 0.03) {
-          tmpColor.lerp(lavaCol, clamp(sample.meltFrac * 1.25, 0, 1.0));
+        if (sample.tempK >= INCANDESCENCE_THRESHOLD_K) {
+          tmpBlackbodyColor.setHex(
+            computeUlgThermalColorHex(sample.tempK, crustMat, ULG_PHASE_CODES.LIQUID),
+          );
+          const bbWeight = clamp(
+            Math.max(incandescenceFactor(sample.tempK), sample.meltFrac * 1.15),
+            0,
+            1,
+          );
+          tmpColor.lerp(tmpBlackbodyColor, bbWeight);
+        } else if (sample.meltFrac > 0.03) {
+          tmpColor.lerp(lavaCol, clamp(sample.meltFrac * 1.1, 0, 1.0));
         }
         colAttr.setXYZ(i, tmpColor.r, tmpColor.g, tmpColor.b);
       }
@@ -832,8 +868,18 @@ export function createObliterateArena({
         if (sample.charFrac > 0.05) {
           tmpColor.lerp(charCol, clamp(sample.charFrac * 0.68, 0, 0.74));
         }
-        if (sample.meltFrac > 0.03) {
-          tmpColor.lerp(lavaCol, clamp(sample.meltFrac * 1.2, 0, 1.0));
+        if (sample.tempK >= INCANDESCENCE_THRESHOLD_K) {
+          tmpBlackbodyColor.setHex(
+            computeUlgThermalColorHex(sample.tempK, crustMat, ULG_PHASE_CODES.LIQUID),
+          );
+          const bbWeight = clamp(
+            Math.max(incandescenceFactor(sample.tempK), sample.meltFrac * 1.15),
+            0,
+            1,
+          );
+          tmpColor.lerp(tmpBlackbodyColor, bbWeight);
+        } else if (sample.meltFrac > 0.03) {
+          tmpColor.lerp(lavaCol, clamp(sample.meltFrac * 1.1, 0, 1.0));
         }
         colAttr.setXYZ(i, tmpColor.r, tmpColor.g, tmpColor.b);
       }
@@ -1002,55 +1048,20 @@ export function createObliterateArena({
     }
   }
 
-  function spawnExplosionVisual(position, weaponId = "missile") {
+  /** Drive point-light blast flash & camera shake from ULG Rankine-Hugoniot shock GPa & Planck color */
+  function triggerBlastFlashAndShake(position, shockPressureGPa = 8, flashColorHex = null, weaponId = "missile") {
     const spec = getWeaponSpec(weaponId);
     const isMega = weaponId === "nuke" || weaponId === "deaths-head" || weaponId === "baby-nuke";
-
-    // Core incandescent fireball
-    const coreGeo = new THREE.SphereGeometry(0.85, 18, 14);
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: isMega ? 0xfff59d : spec.projectileColorHex,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
-    coreMesh.position.set(position[0], position[1], position[2]);
-    scene.add(coreMesh);
-    shockwaves.push({
-      mesh: coreMesh,
-      age: 0,
-      maxAge: isMega ? 1.15 : 0.62,
-      maxRadius: spec.blastRadiusM * (isMega ? 1.1 : 0.85),
-    });
-
-    // Outer plasma shockwave ring
-    const ringGeo = new THREE.RingGeometry(0.65, 1.0, 28);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: spec.trailColorHex || 0xffab40,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.78,
-    });
-    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.position.set(position[0], position[1] + 0.3, position[2]);
-    if (topology === "terrain") {
-      ringMesh.rotation.x = -Math.PI / 2;
-    } else {
-      ringMesh.lookAt(position[0] * 2, position[1] * 2, position[2] * 2);
-    }
-    scene.add(ringMesh);
-    shockwaves.push({
-      mesh: ringMesh,
-      age: 0,
-      maxAge: isMega ? 1.3 : 0.72,
-      maxRadius: spec.blastRadiusM * 1.35,
-    });
-
-    // Dynamic point-light blast flash + camera shake!
-    blastFlashLight.position.set(position[0], position[1] + 2.5, position[2]);
-    blastFlashLight.color.setHex(spec.projectileColorHex);
-    blastFlashLight.intensity = isMega ? 28 : 14;
-    shakeIntensity = Math.min(2.6, shakeIntensity + (isMega ? 1.65 : 0.58));
+    const shockGPa = Math.max(0.5, Number(shockPressureGPa) || (isMega ? 60 : 8));
+    const upDir = tmpVec.set(position[0], position[1], position[2]).normalize();
+    blastFlashLight.position.set(
+      position[0] + upDir.x * 2.8,
+      position[1] + upDir.y * 2.8,
+      position[2] + upDir.z * 2.8,
+    );
+    blastFlashLight.color.setHex(flashColorHex ?? spec.projectileColorHex);
+    blastFlashLight.intensity = clamp(8 + Math.log10(1 + shockGPa) * 14, 10, 34);
+    shakeIntensity = Math.min(2.6, shakeIntensity + clamp(0.32 + Math.log10(1 + shockGPa) * 0.65, 0.35, 1.85));
   }
 
   function updateBarrelAndAimArc() {
@@ -1265,8 +1276,13 @@ export function createObliterateArena({
         impact.collapsedBuildings?.length > 0,
     );
     audio?.playSFX?.(isHit ? "explosion-large" : "explosion-small", { volume: isHit ? 0.42 : 0.28 });
-    spawnExplosionVisual(impact.position, impact.weaponId);
-    gpuAccel?.dispatchImpactShockwave?.(impact.crater, 1 / 60);
+    triggerBlastFlashAndShake(
+      impact.position,
+      impact.explosion?.shockPressureGPa ?? impact.crater?.shockPressureGPa,
+      impact.explosion?.flashColorHex ?? impact.crater?.flashColorHex,
+      impact.weaponId,
+    );
+    gpuAccel?.dispatchImpactShockwave?.(impact.crater, 1 / 60, physics.getHugoniot());
 
     if (isMultiplayer && impact.shooterId === multiplayer.selfId) {
       multiplayer.broadcastImpactCrater({
@@ -1893,7 +1909,7 @@ export function createObliterateArena({
     localVisual.updateNameplate(st.callsign, st.hp, st.shieldHp, st.maxShieldHp);
   }
 
-  function syncDynamicCombatVisuals(dt, timeSec) {
+  function syncDynamicCombatVisuals(dt, timeSec, viewFrameBundle = null) {
     // 1. Projectiles & Trails
     const activeProjs = physics.getProjectiles();
     const seenP = new Set();
@@ -1968,7 +1984,7 @@ export function createObliterateArena({
       }
     }
 
-    // 3. Plasma Laser Beams
+    // 3. Plasma Laser Beams (ULG Optical Ablation color)
     const beams = physics.getLaserBeams();
     const seenL = new Set();
     for (const b of beams) {
@@ -2005,37 +2021,113 @@ export function createObliterateArena({
       }
     }
 
-    // 4. Pooled ULG2 Ejecta Particles
-    const ejList = physics.getEjecta();
-    const n = Math.min(420, ejList.length);
-    ejectaInstanced.count = n;
-    for (let i = 0; i < n; i += 1) {
-      const ej = ejList[i];
-      const sc = Math.max(0.08, ej.radius * 3.1 * ej.life);
-      tmpVec.set(ej.pos[0], ej.pos[1], ej.pos[2]);
-      tmpScale.set(sc, sc, sc);
-      tmpMatrix.compose(tmpVec, tmpQuat, tmpScale);
-      ejectaInstanced.setMatrixAt(i, tmpMatrix);
-      tmpColor.setHex(ej.colorHex);
-      ejectaInstanced.setColorAt(i, tmpColor);
-    }
-    ejectaInstanced.instanceMatrix.needsUpdate = true;
-    if (ejectaInstanced.instanceColor) ejectaInstanced.instanceColor.needsUpdate = true;
+    // 4. Pooled ULG 2.0 MLS-MPM Continuum Particles rendered purely from Read-Only ViewFrameDescriptor!
+    const matTable = physics.getMaterialTable();
+    const vfSnap = viewFrameBundle?.descriptor
+      ? getInternalViewSnapshots(viewFrameBundle.descriptor)
+      : null;
+    const mpmOffset = viewFrameBundle?.mpmSlice?.offset ?? 0;
+    const mpmCount = viewFrameBundle?.mpmSlice?.count ?? 0;
 
-    // 5. Expanding Fireball & Shockwave Rings
-    for (let i = shockwaves.length - 1; i >= 0; i -= 1) {
-      const sw = shockwaves[i];
-      sw.age += dt;
-      const frac = clamp(sw.age / sw.maxAge, 0, 1);
-      if (frac >= 1) {
-        scene.remove(sw.mesh);
-        sw.mesh.geometry.dispose();
-        sw.mesh.material.dispose();
-        shockwaves.splice(i, 1);
-      } else {
-        const s = 0.7 + frac * sw.maxRadius;
-        sw.mesh.scale.set(s, s, s);
-        sw.mesh.material.opacity = (1 - frac) * 0.72;
+    if (vfSnap && mpmCount > 0) {
+      const n = Math.min(MAX_MPM_PARTICLES, mpmCount);
+      ejectaInstanced.count = n;
+      for (let i = 0; i < n; i += 1) {
+        const idx = mpmOffset + i;
+        const px = vfSnap.positions[idx * 3 + 0];
+        const py = vfSnap.positions[idx * 3 + 1];
+        const pz = vfSnap.positions[idx * 3 + 2];
+        const r = vfSnap.radii[idx];
+        const tempK = vfSnap.temperatures[idx];
+        const phase = vfSnap.phases[idx];
+        const matId = vfSnap.materialIds[idx];
+        const matRow = matTable[matId] || matTable[0];
+
+        const phaseScale =
+          phase === ULG_PHASE_CODES.PLASMA
+            ? 3.8
+            : phase === ULG_PHASE_CODES.GAS
+              ? 4.2
+              : phase === ULG_PHASE_CODES.LIQUID
+                ? 3.1
+                : 2.75;
+        const sc = Math.max(0.08, r * phaseScale);
+        tmpVec.set(px, py, pz);
+        tmpScale.set(sc, sc, sc);
+        tmpMatrix.compose(tmpVec, tmpQuat, tmpScale);
+        ejectaInstanced.setMatrixAt(i, tmpMatrix);
+        tmpColor.setHex(computeUlgThermalColorHex(tempK, matRow, phase));
+        ejectaInstanced.setColorAt(i, tmpColor);
+      }
+      ejectaInstanced.instanceMatrix.needsUpdate = true;
+      if (ejectaInstanced.instanceColor) ejectaInstanced.instanceColor.needsUpdate = true;
+    } else {
+      ejectaInstanced.count = 0;
+    }
+
+    // 5. ULG 2.0 Helmholtz EOS Expanding Shockwave Fronts & Planck Blackbody Fireballs
+    const activeFronts = physics.getShockFronts();
+    const seenSF = new Set();
+    for (let i = 0; i < activeFronts.length; i += 1) {
+      const sf = activeFronts[i];
+      seenSF.add(sf.id);
+      let entry = shockFrontVisuals.get(sf.id);
+      if (!entry) {
+        const coreGeo = new THREE.SphereGeometry(1.0, 20, 14);
+        const coreMat = new THREE.MeshBasicMaterial({
+          color: sf.colorHex,
+          transparent: true,
+          opacity: 0.88,
+          depthWrite: false,
+        });
+        const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+        scene.add(coreMesh);
+
+        const ringGeo = new THREE.RingGeometry(0.76, 1.0, 32);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: sf.colorHex,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false,
+        });
+        const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+        scene.add(ringMesh);
+
+        entry = { coreMesh, coreGeo, coreMat, ringMesh, ringGeo, ringMat };
+        shockFrontVisuals.set(sf.id, entry);
+      }
+
+      const frac = clamp(sf.ageS / Math.max(0.05, sf.maxAgeS), 0, 1);
+      const fade = Math.pow(1 - frac, 1.25);
+      const coreR = Math.max(0.4, sf.radiusM * 0.72);
+      const ringR = Math.max(0.7, sf.radiusM * 1.18);
+
+      entry.coreMesh.position.set(sf.pos[0], sf.pos[1], sf.pos[2]);
+      entry.coreMesh.scale.set(coreR, coreR, coreR);
+      entry.coreMat.color.setHex(sf.colorHex);
+      entry.coreMat.opacity = sf.isDirtAdd ? fade * 0.45 : fade * 0.82;
+
+      entry.ringMesh.position.set(
+        sf.pos[0] + sf.normal[0] * 0.32,
+        sf.pos[1] + sf.normal[1] * 0.32,
+        sf.pos[2] + sf.normal[2] * 0.32,
+      );
+      tmpVec.set(sf.normal[0], sf.normal[1], sf.normal[2]).normalize();
+      entry.ringMesh.quaternion.setFromUnitVectors(tmpUpAxis, tmpVec);
+      entry.ringMesh.scale.set(ringR, ringR, ringR);
+      entry.ringMat.color.setHex(sf.colorHex);
+      entry.ringMat.opacity = fade * 0.75;
+    }
+    for (const [id, entry] of shockFrontVisuals.entries()) {
+      if (!seenSF.has(id)) {
+        scene.remove(entry.coreMesh);
+        scene.remove(entry.ringMesh);
+        entry.coreGeo.dispose();
+        entry.coreMat.dispose();
+        entry.ringGeo.dispose();
+        entry.ringMat.dispose();
+        shockFrontVisuals.delete(id);
       }
     }
 
@@ -2099,6 +2191,16 @@ export function createObliterateArena({
       vis.dispose?.();
     }
     buildingVisuals.clear();
+    for (const entry of shockFrontVisuals.values()) {
+      scene.remove(entry.coreMesh);
+      scene.remove(entry.ringMesh);
+      entry.coreGeo.dispose();
+      entry.coreMat.dispose();
+      entry.ringGeo.dispose();
+      entry.ringMat.dispose();
+    }
+    shockFrontVisuals.clear();
+    ejectaInstanced.count = 0;
     rebuildWorldSurfaceGeometry();
     syncBuildingVisuals();
     syncTargetVisuals();
@@ -2236,7 +2338,29 @@ export function createObliterateArena({
         if (mesh.visible) mesh.rotateY(dt * 1.9);
       }
 
-      syncDynamicCombatVisuals(dt, timeSec);
+      // Build validated read-only ULG 2.0 ViewFrameDescriptor whenever MPM particles are active OR on telemetry cadence
+      const needTelemetry = nowMs - lastTelemetryPushMs > 250;
+      const hasLiveMpm = (stepRes?.activeEjecta || 0) > 0;
+      let viewFrameBundle = null;
+      if (hasLiveMpm || needTelemetry) {
+        viewFrameBundle = physics.buildReadOnlyViewFrame({
+          players: simPlayers,
+          camera: {
+            position: [camera.position.x, camera.position.y, camera.position.z],
+            target:
+              topology === "terrain"
+                ? [controls.target.x, controls.target.y, controls.target.z]
+                : [0, 0, 0],
+            up: [camera.up.x, camera.up.y, camera.up.z],
+            fovYDeg: camera.fov,
+            near: camera.near,
+            far: camera.far,
+          },
+        });
+        lastViewFrameValid = Boolean(viewFrameBundle.validation?.valid);
+      }
+
+      syncDynamicCombatVisuals(dt, timeSec, viewFrameBundle);
 
       // Action Follow-Cam when a projectile is soaring!
       const projs = physics.getProjectiles();
@@ -2288,20 +2412,8 @@ export function createObliterateArena({
       });
 
       // Push ULG 2.0 telemetry & read-only ViewFrame validation (~4 Hz)
-      if (nowMs - lastTelemetryPushMs > 250) {
+      if (needTelemetry) {
         lastTelemetryPushMs = nowMs;
-        const { validation } = physics.buildReadOnlyViewFrame({
-          players: simPlayers,
-          camera: {
-            position: [camera.position.x, camera.position.y, camera.position.z],
-            target: topology === "terrain" ? [controls.target.x, controls.target.y, controls.target.z] : [0, 0, 0],
-            up: [camera.up.x, camera.up.y, camera.up.z],
-            fovYDeg: camera.fov,
-            near: camera.near,
-            far: camera.far,
-          },
-        });
-        lastViewFrameValid = Boolean(validation?.valid);
         st.setUlgTelemetry({
           ...physics.getTelemetry(),
           fromUlgmb01: Boolean(materialProfile?.fromUlgmb01),
@@ -2342,6 +2454,7 @@ export function createObliterateArena({
         seed: options.seed || 20261222,
       });
       store.getState().setWindVec(physics.getWind());
+      gpuAccel?.uploadMaterialProfile?.(materialProfile);
       rebuildWorldSurfaceGeometry();
       syncBuildingVisuals();
       syncTargetVisuals();
@@ -2364,6 +2477,7 @@ export function createObliterateArena({
           return;
         }
         gpuAccel = accel;
+        if (materialProfile) gpuAccel.uploadMaterialProfile?.(materialProfile);
         store.getState().setGpuStats(accel.getStats());
       })
       .catch(() => {
@@ -2428,6 +2542,8 @@ export function createObliterateArena({
         kills: store.getState().kills,
         shots: store.getState().shots,
         ulgTelemetry: physics.getTelemetry(),
+        mpmStats: physics.getMpmStats(),
+        activeShockFronts: physics.getShockFronts().length,
         viewFrameValid: lastViewFrameValid,
         gpuStats: gpuAccel?.getStats?.() || null,
         fromUlgmb01: Boolean(materialProfile?.fromUlgmb01),
@@ -2519,6 +2635,15 @@ export function createObliterateArena({
         vis.dispose?.();
       }
       buildingVisuals.clear();
+      for (const entry of shockFrontVisuals.values()) {
+        scene.remove(entry.coreMesh);
+        scene.remove(entry.ringMesh);
+        entry.coreGeo.dispose();
+        entry.coreMat.dispose();
+        entry.ringGeo.dispose();
+        entry.ringMat.dispose();
+      }
+      shockFrontVisuals.clear();
       controls.dispose();
       await multiplayer.disconnect().catch(() => {});
       gpuAccel?.destroy?.();

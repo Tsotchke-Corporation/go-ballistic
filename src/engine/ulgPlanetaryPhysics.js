@@ -26,9 +26,6 @@ import {
   ULG_ABI_FINGERPRINT,
   ULG_ABI_VERSION,
   createContinuumOperator,
-  eshkolIsoPressure,
-  stefanMeltFraction,
-  stefanTemperature,
 } from "@ulg-core/pkg/operators.js";
 import {
   zsetAdd,
@@ -51,9 +48,21 @@ import {
 } from "@ulg-view/renderContract.js";
 import {
   PLANET_PRESETS,
+  deriveMaterialHugoniot,
+  getFallbackMaterialRow,
   getPlanetPreset,
   getWeaponSpec,
+  getWeaponWarheadSymbol,
 } from "./ulgMaterialCatalog.js";
+import {
+  MAX_MPM_PARTICLES,
+  computeUlgThermalColorHex,
+  createUlgMpmBlastEngine,
+  evaluateUlgBuildingFracture,
+  evaluateUlgTankShockImpulse,
+  solveUlgExplosionMechanics,
+  solveUlgLaserAblation,
+} from "./ulgMpmBlastEngine.js";
 
 export const PLANET_RADIUS_M = 20.0;
 export const TERRAIN_HALF_SPAN_M = 46.0;
@@ -62,11 +71,11 @@ export const TARGET_RADIUS_M = 1.25;
 export const FUEL_POD_RADIUS_M = 0.85;
 export const BASE_SURFACE_GRAVITY = 12.0;
 export const MAX_ACTIVE_CRATERS = 220;
-export const MAX_EJECTA_PARTICLES = 420;
+export const MAX_EJECTA_PARTICLES = MAX_MPM_PARTICLES;
 export const MAX_PROJECTILES = 96;
 export const MAX_NAPALM_POOLS = 80;
 
-export const ULG_OBLITERATE_SCHEMA = "ulg2.go-ballistic.multiworld-physics.v1";
+export const ULG_OBLITERATE_SCHEMA = "ulg2.go-ballistic.multiworld-physics.v2";
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -374,54 +383,22 @@ export function computeMuzzleSpeedMS(
 }
 
 /**
- * Compute physical crater dimensions and thermal state from ULG 2.0 material
- * properties (`rho0`, `kVol`, `yieldSigma`, `cp`, `tMelt`, `dhFus`).
+ * Compute first-principles physical crater, Rankine-Hugoniot shock, Helmholtz EOS,
+ * Eshkol Kirchhoff pressure, and Stefan thermal/melt state from ULG 2.0 material rows.
  * Preserves signed `depthM < 0` for Dirt Ball terrain-adding mounds!
  */
-export function computeUlgCraterMechanics(weaponSpec, materialRow, ambientTempK = 295) {
-  const mat = materialRow || DEFAULT_IRON_ROW;
-  const weapon = weaponSpec || getWeaponSpec("missile");
-  const isDirtAdd = weapon.behavior === "dirt-add" || Number(weapon.craterDepthBaseM) < 0;
-
-  const kEff = Math.max(1e9, Number(mat.kVol) || DEFAULT_IRON_ROW.kVol);
-  const yieldEff = Math.max(1e7, Number(mat.yieldSigma) || DEFAULT_IRON_ROW.yieldSigma);
-  const rhoEff = Math.max(500, Number(mat.rho0) || DEFAULT_IRON_ROW.rho0);
-
-  const shockStrain = clamp(
-    0.025 * Math.pow(Math.max(1, weapon.yieldEnergyMJ) / 18, 0.45) * Math.pow(1.7e11 / kEff, 0.22),
-    0.008,
-    0.16,
-  );
-  const J = 1.0 - shockStrain;
-  const shockPressurePa = Math.abs(eshkolIsoPressure(J, kEff));
-
-  const strengthScale = isDirtAdd ? 1.0 : clamp(Math.pow(2.4e8 / yieldEff, 0.19), 0.72, 1.55);
-  const densityScale = isDirtAdd ? 1.0 : clamp(Math.pow(5000 / rhoEff, 0.12), 0.85, 1.25);
-
-  const radiusM = clamp(weapon.craterRadiusM * strengthScale * densityScale, 2.0, 14.5);
-  const absDepth = clamp(Math.abs(weapon.craterDepthBaseM) * strengthScale * densityScale, 0.65, 6.4);
-  const depthM = isDirtAdd ? -absDepth : absDepth;
-  const rimM = isDirtAdd ? 0 : clamp(absDepth * 0.34, 0.2, 1.6);
-
-  const cp = Math.max(100, Number(mat.cp) || DEFAULT_IRON_ROW.cp);
-  const ambientEnthalpy = cp * ambientTempK;
-  const depositedEnthalpy = ambientEnthalpy + (isDirtAdd ? 0 : weapon.enthalpyBoostJKg);
-  const peakTempK = isDirtAdd ? ambientTempK : stefanTemperature(depositedEnthalpy, mat);
-  const meltFrac = isDirtAdd ? 0 : stefanMeltFraction(depositedEnthalpy, mat);
-  const charFrac = isDirtAdd
-    ? 0
-    : clamp(0.42 + 0.55 * meltFrac + 0.1 * (weapon.yieldEnergyMJ / 45), 0, 1);
-
-  return {
-    isDirtAdd,
-    shockPressureGPa: shockPressurePa * 1e-9,
-    radiusM,
-    depthM,
-    rimM,
-    peakTempK,
-    meltFrac,
-    charFrac,
-  };
+export function computeUlgCraterMechanics(
+  weaponSpec,
+  materialRow,
+  ambientTempK = 295,
+  extraOpts = {},
+) {
+  return solveUlgExplosionMechanics({
+    weaponSpec,
+    crustMaterial: materialRow || DEFAULT_IRON_ROW,
+    ambientTempK,
+    ...extraOpts,
+  });
 }
 
 /**
@@ -501,11 +478,44 @@ export function createUlgPlanetaryEngine({
   let activePlanetId = PLANET_PRESETS[planetId] ? planetId : "obsidian-iron";
   let preset = getPlanetPreset(activePlanetId);
   let topology = preset.topology || "sphere";
-  let material = materialProfile?.material || { ...DEFAULT_IRON_ROW };
   let opticalDescriptors = createStandardOpticalDescriptors();
+  let material = materialProfile?.material || getFallbackMaterialRow(preset.materialSymbol);
+  let buildingMaterial =
+    materialProfile?.buildingMaterial ||
+    getFallbackMaterialRow(preset.buildingMaterialSymbol || preset.materialSymbol);
+  let seaMaterial =
+    materialProfile?.seaMaterial || getFallbackMaterialRow(preset.seaMaterialSymbol || "H2O");
+  let tankArmorMaterial =
+    materialProfile?.tankArmorMaterial || getFallbackMaterialRow("B4C");
+  let shieldCoilMaterial =
+    materialProfile?.shieldCoilMaterial || getFallbackMaterialRow("REBCO");
+  let warheadMaterials = materialProfile?.warheadMaterials || {};
+  let activeOpticalDescriptor = materialProfile?.opticalDescriptor || opticalDescriptors[0];
+  let hugoniot = materialProfile?.hugoniot || deriveMaterialHugoniot(material);
   let matchSeed = (Number(seed) >>> 0) || 20261222;
   let gameMode = mode;
   let currentRoomId = String(roomId || "local");
+
+  function syncMaterialBundle(nextProfile) {
+    material = nextProfile?.material || getFallbackMaterialRow(preset.materialSymbol);
+    buildingMaterial =
+      nextProfile?.buildingMaterial ||
+      getFallbackMaterialRow(preset.buildingMaterialSymbol || preset.materialSymbol);
+    seaMaterial =
+      nextProfile?.seaMaterial || getFallbackMaterialRow(preset.seaMaterialSymbol || "H2O");
+    tankArmorMaterial =
+      nextProfile?.tankArmorMaterial || getFallbackMaterialRow("B4C");
+    shieldCoilMaterial =
+      nextProfile?.shieldCoilMaterial || getFallbackMaterialRow("REBCO");
+    warheadMaterials = nextProfile?.warheadMaterials || {};
+    activeOpticalDescriptor = nextProfile?.opticalDescriptor || opticalDescriptors[0];
+    hugoniot = nextProfile?.hugoniot || deriveMaterialHugoniot(material);
+  }
+
+  function getWarheadMaterial(weaponId) {
+    const sym = getWeaponWarheadSymbol(weaponId);
+    return warheadMaterials[sym] || getFallbackMaterialRow(sym);
+  }
 
   // Dynamic 3D Wind Vector (m/s)
   let windVec = [0, 0, 0];
@@ -517,6 +527,12 @@ export function createUlgPlanetaryEngine({
     particles: 32,
     material,
     conservationTol: 1e-3,
+  });
+
+  // ULG 2.0 Active-Zone 3D MLS-MPM Blast, Fracture, Shockwave & Planck Radiation Engine
+  const mpmBlast = createUlgMpmBlastEngine({
+    ambientTempK: preset.ambientTempK,
+    planetRadiusM: PLANET_RADIUS_M,
   });
 
   // ULG 2.0 DBSP Incremental Z-Set tracking hot/cratered sectors
@@ -533,7 +549,6 @@ export function createUlgPlanetaryEngine({
   const craters = [];
   const craterIds = new Set();
   const projectiles = [];
-  const ejecta = [];
   const napalmPools = [];
   const laserBeams = [];
   const buildings = [];
@@ -1030,12 +1045,25 @@ export function createUlgPlanetaryEngine({
     return buildings;
   }
 
-  /** Damage & collapse floors of any 3D buildings inside the blast radius */
-  function damageBuildingsAt(impactPos, weaponSpec) {
+  /** Damage & shatter floors of 3D buildings using ULG yield/spall fracture & MPM rubble */
+  function damageBuildingsAt(impactPos, weaponSpec, explosion = null) {
     const collapsed = [];
     const blastR = Math.max(3.5, weaponSpec.blastRadiusM || 5);
     const floorDmg = Number(weaponSpec.buildingDamage) || 0;
     if (floorDmg <= 0) return collapsed;
+
+    const effExplosion =
+      explosion ||
+      solveUlgExplosionMechanics({
+        weaponSpec,
+        crustMaterial: material,
+        warheadMaterial: getWarheadMaterial(weaponSpec.id),
+        gravityMS2: getSurfaceGravity(),
+        ambientTempK: preset.ambientTempK,
+      });
+    const rubbleRng = createSeededRng(
+      (matchSeed ^ Math.round((impactPos[0] + 100) * 100) ^ (tickCount * 131 + 17)) >>> 0,
+    );
 
     for (let i = 0; i < buildings.length; i += 1) {
       const b = buildings[i];
@@ -1060,23 +1088,43 @@ export function createUlgPlanetaryEngine({
       }
 
       if (dist <= blastR) {
-        const falloff = clamp(1 - dist / blastR, 0.25, 1.0);
-        const lostFloors = Math.max(1, Math.round(floorDmg * falloff));
+        const fracture = evaluateUlgBuildingFracture({
+          distanceM: dist,
+          blastRadiusM: blastR,
+          explosion: effExplosion,
+          weaponSpec,
+          buildingMaterial,
+        });
+        const lostFloors = fracture.fracturedFloors;
+        if (lostFloors <= 0) continue;
         const prev = b.intactFloors;
         b.intactFloors = Math.max(0, b.intactFloors - lostFloors);
         if (b.intactFloors < prev) {
+          const actualLost = prev - b.intactFloors;
           buildingVersion += 1;
+          if (b.topology === "sphere") {
+            mpmBlast.spawnBuildingRubble({
+              building: b,
+              lostFloors: actualLost,
+              buildingMaterial,
+              explosion: effExplosion,
+              rng: rubbleRng,
+            });
+          }
           collapsed.push({
             buildingId: b.id,
             prevFloors: prev,
             intactFloors: b.intactFloors,
             destroyed: b.intactFloors === 0,
+            localPressureGPa: fracture.localPressureGPa,
+            buildingMaterialSymbol: buildingMaterial.symbol,
           });
           if (typeof onBuildingDamaged === "function") {
             onBuildingDamaged({
               buildingId: b.id,
               intactFloors: b.intactFloors,
               destroyed: b.intactFloors === 0,
+              localPressureGPa: fracture.localPressureGPa,
             });
           }
         }
@@ -1116,7 +1164,8 @@ export function createUlgPlanetaryEngine({
   }
 
   /**
-   * Apply a deterministic crater or Dirt Ball mound stamp (idempotent on `stamp.id`).
+   * Apply a deterministic ULG 2.0 Rankine-Hugoniot + Helmholtz + Stefan crater or Dirt Ball
+   * mound stamp (idempotent on `stamp.id`) and launch the active-zone MLS-MPM blast cloud.
    */
   function applyCraterStamp(rawStamp) {
     if (!rawStamp) return null;
@@ -1130,7 +1179,15 @@ export function createUlgPlanetaryEngine({
     }
 
     const weapon = getWeaponSpec(rawStamp.weaponId);
-    const mechanics = computeUlgCraterMechanics(weapon, material, preset.ambientTempK);
+    const mechanics = solveUlgExplosionMechanics({
+      weaponSpec: weapon,
+      crustMaterial: material,
+      warheadMaterial: getWarheadMaterial(weapon.id),
+      impactSpeedMS: rawStamp.impactSpeedMS ?? 32,
+      gravityMS2: getSurfaceGravity(),
+      ambientTempK: preset.ambientTempK,
+    });
+    const laserAblation = rawStamp.laserAblation || null;
     const isDirtAdd = Boolean(rawStamp.isDirtAdd ?? mechanics.isDirtAdd);
 
     const dir = hasDir ? normalize3(rawStamp.dir) : normalize3(rawStamp.worldPos);
@@ -1145,8 +1202,8 @@ export function createUlgPlanetaryEngine({
       radiusM: rawStamp.radiusM ?? mechanics.radiusM,
       depthM: Math.abs(rawStamp.depthM ?? mechanics.depthM),
       rimM: rawStamp.rimM ?? mechanics.rimM,
-      tempK: rawStamp.tempK ?? mechanics.peakTempK,
-      melt: rawStamp.melt ?? mechanics.meltFrac,
+      tempK: rawStamp.tempK ?? laserAblation?.peakTempK ?? mechanics.peakTempK,
+      melt: rawStamp.melt ?? laserAblation?.meltFrac ?? mechanics.meltFrac,
       char: rawStamp.char ?? mechanics.charFrac,
     });
 
@@ -1168,6 +1225,7 @@ export function createUlgPlanetaryEngine({
       sectorId,
       tileKey,
       weaponId: weapon.id,
+      warheadSymbol: mechanics.warheadSymbol,
       shooterId: rawStamp.shooterId || "local",
       radiusM: ulgNormalized.radiusM,
       depthM: signedDepth,
@@ -1175,9 +1233,16 @@ export function createUlgPlanetaryEngine({
       tempK: isDirtAdd ? preset.ambientTempK : ulgNormalized.tempK,
       melt: isDirtAdd ? 0 : ulgNormalized.melt,
       char: isDirtAdd ? 0 : ulgNormalized.char,
+      shockPressurePa: mechanics.shockPressurePa,
       shockPressureGPa: mechanics.shockPressureGPa,
+      hugoniotShockGPa: mechanics.hugoniotShockGPa,
+      helmholtzPressurePa: mechanics.helmholtzPressurePa,
+      soundSpeedMS: mechanics.soundSpeedMS,
+      phaseCode: mechanics.phaseCode,
+      flashColorHex: laserAblation?.beamColorHex ?? mechanics.flashColorHex,
       thermalDecay: isDirtAdd ? 0 : 1.0,
       createdAtS: Number.isFinite(rawStamp.createdAtS) ? rawStamp.createdAtS : simTimeS,
+      explosion: mechanics,
       ulgNormalized,
     };
 
@@ -1196,85 +1261,45 @@ export function createUlgPlanetaryEngine({
     lastReceipt = stepOut.receipt;
     updateDbspSectorSet([sectorId]);
 
-    spawnImpactEjecta(stamp, rawStamp.isDirectHit ? 38 : 24);
-    return stamp;
-  }
-
-  function spawnImpactEjecta(stamp, count = 24) {
+    // Launch active-zone ULG 2.0 MLS-MPM continuum cloud & Helmholtz shockwave front!
     let origin;
     let upDir;
     if (topology === "terrain") {
       origin = [stamp.worldPos[0], stamp.worldPos[1] + 0.45, stamp.worldPos[2]];
       upDir = [0, 1, 0];
     } else {
-      const sample = sampleSurfaceAtDirection(stamp.dir);
-      const r = sample.radius + 0.4;
+      const surf = sampleSurfaceAtDirection(stamp.dir);
+      const r = surf.radius + 0.4;
       origin = [stamp.dir[0] * r, stamp.dir[1] * r, stamp.dir[2] * r];
       upDir = stamp.dir;
     }
-
-    const ref = Math.abs(upDir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
-    const t1 = normalize3(cross3(upDir, ref));
-    const t2 = normalize3(cross3(upDir, t1));
-    const rng = createSeededRng(
+    const cloudRng = createSeededRng(
       (matchSeed ^ Math.round((origin[0] + 100) * 1000) ^ (craters.length * 997)) >>> 0,
     );
-
-    const speedBase = 5.5 + Math.abs(stamp.depthM) * 2.5;
-    const isFunky = stamp.weaponId === "funky-bomb";
-    const funkyPalette = [0xff1744, 0x00e676, 0x00e5ff, 0xffea00, 0xe040fb, 0xff9100];
-
-    for (let i = 0; i < count; i += 1) {
-      if (ejecta.length >= MAX_EJECTA_PARTICLES) ejecta.shift();
-      const az = rng() * Math.PI * 2;
-      const elev = 0.32 + rng() * 1.05;
-      const spd = speedBase * (0.45 + rng() * 1.05);
-      const cA = Math.cos(az);
-      const sA = Math.sin(az);
-      const cE = Math.cos(elev);
-      const sE = Math.sin(elev);
-
-      const vx = (upDir[0] * sE + (t1[0] * cA + t2[0] * sA) * cE) * spd;
-      const vy = (upDir[1] * sE + (t1[1] * cA + t2[1] * sA) * cE) * spd;
-      const vz = (upDir[2] * sE + (t1[2] * cA + t2[2] * sA) * cE) * spd;
-
-      const isMolten = !stamp.isDirtAdd && i % 3 !== 0 && (stamp.melt > 0.12 || stamp.weaponId.includes("nuke") || stamp.weaponId.includes("napalm"));
-      const phase =
-        stamp.weaponId.includes("nuke") || stamp.weaponId === "laser"
-          ? ULG_PHASE_CODES.PLASMA
-          : isMolten
-            ? ULG_PHASE_CODES.LIQUID
-            : ULG_PHASE_CODES.SOLID;
-
-      ejecta.push({
-        pos: [origin[0], origin[1], origin[2]],
-        vel: [vx, vy, vz],
-        tempK: isMolten ? stamp.tempK : preset.ambientTempK + 300,
-        phase,
-        radius: 0.24 + rng() * 0.36,
-        life: 1.0,
-        maxLife: 0.9 + rng() * 1.25,
-        age: 0,
-        colorHex: isFunky
-          ? funkyPalette[i % funkyPalette.length]
-          : stamp.isDirtAdd
-            ? 0xa1887f
-            : phase === ULG_PHASE_CODES.PLASMA
-              ? 0x00e5ff
-              : isMolten
-                ? preset.lavaColorHex
-                : preset.rimColorHex,
-      });
-    }
+    const isMega =
+      weapon.id === "nuke" || weapon.id === "baby-nuke" || weapon.id === "deaths-head";
+    mpmBlast.spawnExplosionCloud({
+      origin,
+      upDir,
+      explosion: mechanics,
+      crustMaterial: material,
+      weaponSpec: weapon,
+      rng: cloudRng,
+      count: rawStamp.isDirectHit ? (isMega ? 56 : 42) : isMega ? 46 : 30,
+    });
+    return stamp;
   }
 
   /**
-   * Spawn burning Napalm / Hot Napalm liquid fire pools that flow downhill along
-   * the terrain or spherical crust!
+   * Spawn burning ULG FLiBe molten-salt Napalm / Hot Napalm liquid fire pools
+   * that flow downhill along the spherical crust!
    */
   function spawnNapalmPools(impactPos, weaponSpec, shooterId) {
     const count = weaponSpec.napalmPools || 6;
     const duration = weaponSpec.napalmDurationS || 4.5;
+    const flibeMat = getWarheadMaterial(weaponSpec.id);
+    const initTempK = weaponSpec.id === "hot-napalm" ? 2650 : 1900;
+    const poolColorHex = computeUlgThermalColorHex(initTempK, flibeMat, ULG_PHASE_CODES.LIQUID);
     const rng = createSeededRng((matchSeed ^ Math.round((impactPos[0] + 50) * 100) ^ tickCount) >>> 0);
 
     for (let i = 0; i < count; i += 1) {
@@ -1309,9 +1334,10 @@ export function createUlgPlanetaryEngine({
         vel: [Math.cos(ang) * 2.8, 0, Math.sin(ang) * 2.8],
         ageS: 0,
         maxLifeS: duration * (0.8 + rng() * 0.4),
+        tempK: initTempK,
         dps: weaponSpec.id === "hot-napalm" ? 24 : 14,
         radiusM: weaponSpec.id === "hot-napalm" ? 2.1 : 1.6,
-        colorHex: weaponSpec.id === "hot-napalm" ? 0xff3d00 : 0xff7700,
+        colorHex: poolColorHex,
       });
     }
   }
@@ -1392,6 +1418,13 @@ export function createUlgPlanetaryEngine({
       }
     }
 
+    const ablation = solveUlgLaserAblation({
+      weaponSpec: weapon,
+      targetMaterial: material,
+      opticalDescriptor: activeOpticalDescriptor,
+      ambientTempK: preset.ambientTempK,
+    });
+
     const beam = {
       id: id || `laser-${shooterId}-${projectileSeq++}`,
       shooterId,
@@ -1399,7 +1432,8 @@ export function createUlgPlanetaryEngine({
       end: hitPos,
       ageS: 0,
       maxAgeS: 0.65,
-      colorHex: weapon.projectileColorHex,
+      colorHex: ablation.beamColorHex,
+      ablation,
     };
     laserBeams.push(beam);
 
@@ -1412,10 +1446,11 @@ export function createUlgPlanetaryEngine({
         impactPos: hitPos,
         hitEntity,
         players,
+        laserAblation: ablation,
       });
     }
 
-    return { beam, impactEvent };
+    return { beam, ablation, impactEvent };
   }
 
   /**
@@ -1524,10 +1559,19 @@ export function createUlgPlanetaryEngine({
   }
 
   /**
-   * Evaluate blast damage & shockwave knockback (respecting shield absorption if callers inspect it).
+   * Evaluate ULG 2.0 blast overpressure damage & momentum knockback against B4C tank armor.
    */
-  function evaluateBlastDamage(impactPos, weaponId, entities = []) {
+  function evaluateBlastDamage(impactPos, weaponId, entities = [], explosion = null) {
     const weapon = getWeaponSpec(weaponId);
+    const effExplosion =
+      explosion ||
+      solveUlgExplosionMechanics({
+        weaponSpec: weapon,
+        crustMaterial: material,
+        warheadMaterial: getWarheadMaterial(weapon.id),
+        gravityMS2: getSurfaceGravity(),
+        ambientTempK: preset.ambientTempK,
+      });
     const hits = [];
     for (let i = 0; i < entities.length; i += 1) {
       const ent = entities[i];
@@ -1537,24 +1581,28 @@ export function createUlgPlanetaryEngine({
       const dz = ent.position[2] - impactPos[2];
       const dist = Math.hypot(dx, dy, dz);
       if (dist <= weapon.blastRadiusM) {
-        const falloff = clamp(1 - dist / weapon.blastRadiusM, 0.15, 1.0);
-        const damage = Math.round(weapon.maxDamage * (0.32 + 0.68 * falloff));
         const pushDir =
           dist > 1e-4
             ? [dx / dist, dy / dist, dz / dist]
             : topology === "terrain"
               ? [0, 1, 0]
               : normalize3(ent.position);
+        const impulse = evaluateUlgTankShockImpulse({
+          distanceM: dist,
+          blastRadiusM: weapon.blastRadiusM,
+          explosion: effExplosion,
+          weaponSpec: weapon,
+          tankArmorMaterial,
+          pushDir,
+        });
+        if (!impulse) continue;
         hits.push({
           id: ent.id,
           distance: dist,
-          damage,
+          damage: impulse.damage,
+          localShockGPa: impulse.localShockGPa,
           directHit: dist < 2.0,
-          knockback: [
-            pushDir[0] * weapon.knockback * falloff,
-            pushDir[1] * weapon.knockback * falloff,
-            pushDir[2] * weapon.knockback * falloff,
-          ],
+          knockback: impulse.knockback,
         });
       }
     }
@@ -1569,9 +1617,13 @@ export function createUlgPlanetaryEngine({
     hitEntity = null,
     players = [],
     proj = null,
+    laserAblation = null,
   }) {
     const weapon = getWeaponSpec(weaponId);
     const impactDir = normalize3(impactPos);
+    const impactSpeedMS = proj
+      ? Math.max(12, len3(proj.vel[0], proj.vel[1], proj.vel[2]))
+      : 32;
 
     const stamp = applyCraterStamp({
       id: `crater-${projectileId}`,
@@ -1579,12 +1631,15 @@ export function createUlgPlanetaryEngine({
       worldPos: impactPos,
       weaponId: weapon.id,
       shooterId,
+      impactSpeedMS,
+      laserAblation,
       isDirectHit: Boolean(hitEntity),
       createdAtS: simTimeS,
     });
+    const explosion = stamp?.explosion || null;
 
-    // Damage & collapse any 3D buildings in the blast zone!
-    const collapsedBuildings = damageBuildingsAt(impactPos, weapon);
+    // Damage & shatter 3D buildings using ULG yield/spall fracture & MPM rubble!
+    const collapsedBuildings = damageBuildingsAt(impactPos, weapon, explosion);
 
     // Special post-impact weapon behaviors:
     if (weapon.behavior === "napalm" && (!proj || !proj.isSubmunition)) {
@@ -1691,7 +1746,7 @@ export function createUlgPlanetaryEngine({
       }
     }
 
-    const playerHits = evaluateBlastDamage(impactPos, weapon.id, players);
+    const playerHits = evaluateBlastDamage(impactPos, weapon.id, players, explosion);
 
     const impactEvent = {
       projectileId,
@@ -1704,6 +1759,7 @@ export function createUlgPlanetaryEngine({
       collapsedBuildings,
       playerHits,
       crater: stamp,
+      explosion,
     };
 
     if (typeof onImpact === "function") {
@@ -2274,31 +2330,20 @@ export function createUlgPlanetaryEngine({
       }
     }
 
-    // 6. Advance ejecta debris particles
-    for (let i = ejecta.length - 1; i >= 0; i -= 1) {
-      const p = ejecta[i];
-      p.age += dt;
-      p.life = Math.max(0, 1 - p.age / p.maxLife);
-      if (p.life <= 0) {
-        ejecta.splice(i, 1);
-        continue;
-      }
-      if (topology === "terrain") {
-        p.vel[1] -= gSurf * dt;
-        p.pos[0] += p.vel[0] * dt;
-        p.pos[1] += p.vel[1] * dt;
-        p.pos[2] += p.vel[2] * dt;
-      } else {
-        const r = Math.max(5.0, len3(p.pos[0], p.pos[1], p.pos[2]));
-        const invR3 = -GM / (r * r * r);
-        p.vel[0] += p.pos[0] * invR3 * dt;
-        p.vel[1] += p.pos[1] * invR3 * dt;
-        p.vel[2] += p.pos[2] * invR3 * dt;
-        p.pos[0] += p.vel[0] * dt;
-        p.pos[1] += p.vel[1] * dt;
-        p.pos[2] += p.vel[2] * dt;
-      }
-    }
+    // 6. Advance active-zone ULG 2.0 MLS-MPM continuum blast cloud & Helmholtz shock fronts
+    mpmBlast.step(dt, {
+      sampleGroundRadius: (d) =>
+        topology === "terrain"
+          ? PLANET_RADIUS_M
+          : sampleSurfaceAtDirection(d, { includeBuildings: false }).groundRadius,
+      seaRadius: topology === "sphere" ? preset.seaRadius : null,
+      isLavaSea: Boolean(preset.isLavaSea),
+      windVec,
+      gravityGM: GM,
+    });
+
+    const mpmCount = mpmBlast.getParticles().length;
+    const shockCount = mpmBlast.getShockFronts().length;
 
     return {
       simTimeS,
@@ -2308,19 +2353,28 @@ export function createUlgPlanetaryEngine({
       buildingVersion,
       activeProjectiles: projectiles.length,
       activeNapalm: napalmPools.length,
-      activeEjecta: ejecta.length,
+      activeEjecta: mpmCount,
+      activeShockFronts: shockCount,
       isSettled: projectiles.length === 0 && napalmPools.length === 0 && laserBeams.length === 0,
     };
   }
 
   /**
    * Build validated ULG 2.0 read-only `ViewFrameDescriptor` (`@ulg-view/renderContract.js`).
+   * Includes full MLS-MPM continuum blast particles (real `pos`, `vel`, `tempK`, `phase`,
+   * `radius`, `pressurePa`, `rho`, `matId`) so the renderer can drive particles purely
+   * from validated read-only ULG snapshots.
    */
   function buildReadOnlyViewFrame({ players = [], camera = null } = {}) {
     const aliveTargets = targets.filter((t) => t.alive);
+    const mpmParticles = mpmBlast.getParticles();
     const totalCount = Math.max(
       1,
-      players.length + aliveTargets.length + projectiles.length + napalmPools.length + ejecta.length,
+      players.length +
+        aliveTargets.length +
+        projectiles.length +
+        napalmPools.length +
+        mpmParticles.length,
     );
 
     const positions = new Float32Array(totalCount * 3);
@@ -2333,44 +2387,95 @@ export function createUlgPlanetaryEngine({
     const materialIds = new Uint16Array(totalCount);
 
     let cursor = 0;
-    const writeItem = (pos, vel, tempK, phase, radius, matId) => {
+    const writeItem = (
+      pos,
+      vel,
+      tempK,
+      phase,
+      radius,
+      matId,
+      pressurePa = 101325,
+      density = material.rho0 || 4000,
+    ) => {
       positions[cursor * 3 + 0] = pos[0];
       positions[cursor * 3 + 1] = pos[1];
       positions[cursor * 3 + 2] = pos[2];
       velocities[cursor * 3 + 0] = vel[0];
       velocities[cursor * 3 + 1] = vel[1];
       velocities[cursor * 3 + 2] = vel[2];
-      temperatures[cursor] = tempK;
+      temperatures[cursor] = Math.max(1, Number(tempK) || preset.ambientTempK);
       phases[cursor] = phase;
-      radii[cursor] = radius;
-      pressures[cursor] = 101325;
-      densities[cursor] = material.rho0 || 4000;
+      radii[cursor] = Math.max(0.04, Number(radius) || 0.25);
+      pressures[cursor] = Number.isFinite(pressurePa) ? pressurePa : 101325;
+      densities[cursor] = Math.max(1, Number(density) || material.rho0 || 4000);
       materialIds[cursor] = matId;
       cursor += 1;
     };
 
     for (const pl of players) {
       if (!pl || !Array.isArray(pl.position)) continue;
-      writeItem(pl.position, pl.velocity || [0, 0, 0], preset.ambientTempK + 40, ULG_PHASE_CODES.SOLID, TANK_RADIUS_M, 1);
+      writeItem(
+        pl.position,
+        pl.velocity || [0, 0, 0],
+        preset.ambientTempK + 40,
+        ULG_PHASE_CODES.SOLID,
+        TANK_RADIUS_M,
+        1,
+        101325,
+        tankArmorMaterial.rho0 || 2520,
+      );
     }
     for (const tgt of aliveTargets) {
-      writeItem(tgt.position, [0, 0, 0], preset.ambientTempK + 80, ULG_PHASE_CODES.CRYSTAL, TARGET_RADIUS_M, 2);
+      writeItem(
+        tgt.position,
+        [0, 0, 0],
+        preset.ambientTempK + 80,
+        ULG_PHASE_CODES.CRYSTAL,
+        TARGET_RADIUS_M,
+        3,
+        101325,
+        material.rho0 || 3000,
+      );
     }
     for (const proj of projectiles) {
-      writeItem(proj.pos, proj.vel, 2800, ULG_PHASE_CODES.PLASMA, 0.5, 1);
+      writeItem(proj.pos, proj.vel, 2800, ULG_PHASE_CODES.PLASMA, 0.5, 1, 5e6, 7870);
     }
     for (const pool of napalmPools) {
-      writeItem(pool.pos, pool.vel, 2100, ULG_PHASE_CODES.LIQUID, pool.radiusM * 0.5, 0);
+      writeItem(
+        pool.pos,
+        pool.vel,
+        pool.tempK || 2100,
+        ULG_PHASE_CODES.LIQUID,
+        pool.radiusM * 0.5,
+        4,
+        2e5,
+        1940,
+      );
     }
-    for (const ej of ejecta) {
-      writeItem(ej.pos, ej.vel, ej.tempK, ej.phase, ej.radius, 0);
+
+    const mpmOffset = cursor;
+    for (let i = 0; i < mpmParticles.length; i += 1) {
+      const p = mpmParticles[i];
+      const visualRadius = Math.max(0.05, p.radius * (0.35 + 0.65 * p.life));
+      writeItem(
+        p.pos,
+        p.vel,
+        p.tempK,
+        p.phase,
+        visualRadius,
+        p.matId || 0,
+        p.pressurePa,
+        p.rho,
+      );
     }
 
     if (cursor === 0) {
       writeItem([0, 4, 0], [0, 0, 0], preset.ambientTempK, ULG_PHASE_CODES.SOLID, 0.5, 1);
     }
 
+    const mpmStats = mpmBlast.getStats();
     const descriptor = createViewFrameDescriptor({
+      frameIndex: tickCount,
       particleCount: cursor,
       positions: positions.subarray(0, cursor * 3),
       velocities: velocities.subarray(0, cursor * 3),
@@ -2381,6 +2486,7 @@ export function createUlgPlanetaryEngine({
       densities: densities.subarray(0, cursor),
       materialIds: materialIds.subarray(0, cursor),
       opticalDescriptors,
+      soundSpeedMS: Math.max(50, mpmStats.lastSoundSpeedMS || hugoniot.c0 || 1480),
       camera: camera || {
         position: [0, 35, 65],
         target: [0, 0, 0],
@@ -2394,16 +2500,16 @@ export function createUlgPlanetaryEngine({
       dtS: 1 / 60,
       metadata: {
         sourceApp: "go-ballistic-ulg2",
-        planetId: activePlanetId,
-        topology,
-        materialSymbol: material.symbol || preset.materialSymbol,
-        abiVersion: ULG_ABI_VERSION,
-        abiFingerprint: ULG_ABI_FINGERPRINT,
-        dbspEpoch,
+        engine: "ulg2-mls-mpm+hugoniot+helmholtz",
+        coordinateUnits: "m",
       },
     });
     const validation = validateViewFrameDescriptor(descriptor);
-    return { descriptor, validation };
+    return {
+      descriptor,
+      validation,
+      mpmSlice: { offset: mpmOffset, count: mpmParticles.length },
+    };
   }
 
   function reset({
@@ -2417,9 +2523,7 @@ export function createUlgPlanetaryEngine({
     activePlanetId = PLANET_PRESETS[nextPlanetId] ? nextPlanetId : "metro-city";
     preset = getPlanetPreset(activePlanetId);
     topology = preset.topology || "sphere";
-    if (nextProfile?.material) {
-      material = nextProfile.material;
-    }
+    syncMaterialBundle(nextProfile);
     matchSeed = (Number(nextSeed) >>> 0) || 20261222;
     gameMode = nextMode;
     currentRoomId = String(nextRoomId || "local");
@@ -2427,9 +2531,9 @@ export function createUlgPlanetaryEngine({
     craters.length = 0;
     craterIds.clear();
     projectiles.length = 0;
-    ejecta.length = 0;
     napalmPools.length = 0;
     laserBeams.length = 0;
+    mpmBlast.reset(preset.ambientTempK);
     activeSectorZSet = zsetEmpty();
     lastSectorDelta = zsetEmpty();
     dbspEpoch = 0;
@@ -2462,6 +2566,7 @@ export function createUlgPlanetaryEngine({
       const t = preset.ambientTempK + (craters[i].tempK - preset.ambientTempK) * craters[i].thermalDecay;
       if (t > peakTempK) peakTempK = t;
     }
+    const mpmStats = mpmBlast.getStats();
     return {
       schema: ULG_OBLITERATE_SCHEMA,
       abiVersion: ULG_ABI_VERSION,
@@ -2471,18 +2576,27 @@ export function createUlgPlanetaryEngine({
       topology,
       biome: preset.biome,
       materialSymbol: material.symbol || preset.materialSymbol,
+      buildingMaterialSymbol: buildingMaterial.symbol || preset.buildingMaterialSymbol || preset.materialSymbol,
+      seaMaterialSymbol: seaMaterial.symbol || preset.seaMaterialSymbol || "H2O",
+      armorMaterialSymbol: tankArmorMaterial.symbol || "B4C",
+      shieldCoilSymbol: shieldCoilMaterial.symbol || "REBCO",
+      hugoniotC0MS: Math.round(hugoniot.c0 || 0),
       gravityMS2: getSurfaceGravity(),
       windVec: [...windVec],
       windSpeedMS: Math.hypot(windVec[0], windVec[2]),
       windHeadingDeg: ((Math.atan2(windVec[0], -windVec[2]) * 180) / Math.PI + 360) % 360,
       ambientTempK: preset.ambientTempK,
-      peakCraterTempK: Math.round(peakTempK),
+      peakCraterTempK: Math.round(Math.max(peakTempK, mpmStats.peakRecordedTempK || peakTempK)),
+      peakShockGPa: mpmStats.peakRecordedShockGPa,
+      soundSpeedMS: mpmStats.lastSoundSpeedMS,
       craterCount: craters.length,
       intactBuildings: buildings.filter((b) => b.intactFloors > 0).length,
       totalBuildings: buildings.length,
       projectileCount: projectiles.length,
       napalmCount: napalmPools.length,
-      ejectaCount: ejecta.length,
+      ejectaCount: mpmStats.activeParticles,
+      activeShockFronts: mpmStats.activeShockFronts,
+      mpmStats,
       aliveTargetCount: targets.filter((t) => t.alive).length,
       dbspEpoch,
       activeHotSectors: zsetSize(activeSectorZSet),
@@ -2507,6 +2621,11 @@ export function createUlgPlanetaryEngine({
     getTopology: () => topology,
     getPreset: () => preset,
     getMaterial: () => material,
+    getBuildingMaterial: () => buildingMaterial,
+    getSeaMaterial: () => seaMaterial,
+    getTankArmorMaterial: () => tankArmorMaterial,
+    getHugoniot: () => hugoniot,
+    getMaterialTable: () => [material, tankArmorMaterial, buildingMaterial, seaMaterial],
     getSurfaceGravity,
     getWind: () => [...windVec],
     setWind,
@@ -2516,7 +2635,9 @@ export function createUlgPlanetaryEngine({
     getProjectiles: () => projectiles,
     getNapalmPools: () => napalmPools,
     getLaserBeams: () => laserBeams,
-    getEjecta: () => ejecta,
+    getEjecta: () => mpmBlast.getParticles(),
+    getShockFronts: () => mpmBlast.getShockFronts(),
+    getMpmStats: () => mpmBlast.getStats(),
     getTargets: () => targets,
     getFuelPods: () => fuelPods,
     getTerrainVersion: () => terrainVersion,

@@ -255,6 +255,16 @@ async function run() {
       "Tab 2 synchronized Baby Nuke crater impact",
     );
 
+    if (!after1.viewFrameValid || !after1.ulgTelemetry?.receipt?.rlvrPass) {
+      throw new Error(`ULG2 ViewFrame or RLVR receipt invalid on Tab 1: ${JSON.stringify(after1.ulgTelemetry)}`);
+    }
+    if (!after1.mpmStats || after1.mpmStats.totalParticlesSpawned <= 0 || after1.mpmStats.peakRecordedShockGPa <= 0) {
+      throw new Error(`ULG2 MLS-MPM / Hugoniot blast stats missing on Tab 1: ${JSON.stringify(after1.mpmStats)}`);
+    }
+    if (!after2.mpmStats || after2.mpmStats.totalParticlesSpawned <= 0) {
+      throw new Error(`ULG2 MLS-MPM blast did not spawn on synced Tab 2: ${JSON.stringify(after2.mpmStats)}`);
+    }
+
     // 5. Verify room chat synchronization
     await page1.evaluate(() => window.__goBallisticDebug.sendChat("Scorched Earth 3D online!"));
     const chatDelivered = await waitForCondition(
@@ -273,6 +283,7 @@ async function run() {
       roomId: snap1.roomId,
       world: snap1.planetId,
       topology: snap1.topology,
+      materials: `${after1.ulgTelemetry?.materialSymbol}/${after1.ulgTelemetry?.buildingMaterialSymbol}`,
       buildings: `${after1.intactBuildings}/${after1.totalBuildings}`,
       totalPlayers: snap1.totalPlayers,
       fromUlgmb01: snap1.fromUlgmb01,
@@ -281,6 +292,9 @@ async function run() {
       shieldHp: after1.shieldHp,
       cashAfterBuy: after1.cash,
       craterCount: after1.craterCount,
+      peakShockGPa: after1.mpmStats.peakRecordedShockGPa,
+      mpmParticlesSpawned: after1.mpmStats.totalParticlesSpawned,
+      soundSpeedMS: after1.mpmStats.lastSoundSpeedMS,
       rlvrPass: after1.ulgTelemetry?.receipt?.rlvrPass,
     });
     console.log("  Tab 2:", {
@@ -288,6 +302,7 @@ async function run() {
       roomId: snap2.roomId,
       totalPlayers: snap2.totalPlayers,
       craterCount: after2.craterCount,
+      mpmParticlesSpawned: after2.mpmStats.totalParticlesSpawned,
       buildings: `${after2.intactBuildings}/${after2.totalBuildings}`,
       chatDelivered,
     });

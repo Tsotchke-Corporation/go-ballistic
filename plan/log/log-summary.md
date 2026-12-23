@@ -4,6 +4,40 @@ Concise reverse-chronological record of durable progress, architectural
 decisions, and pivots for **Go Ballistic**. Detailed per-branch histories live
 under `plan/log/detail/`.
 
+## 2026-12-22 — Full ULG 2.0 first-principles physics, explosions, fracture, materials & ViewFrame rebuild (`feature/full-ulg2-physics-rebuild`)
+
+- Rebuilt all explosion, crater, shockwave, laser-matter ablation, building
+  fracture, tank impulse, debris, and thermal radiation mechanics directly on
+  pinned `vendor/ulg` (`ulg2`, `a5854a0`) first-principles operators:
+  - Upgraded `src/engine/ulgMaterialCatalog.js` to load full `ULGMB01`
+    material bundles per planet (crust, building structure, ocean/lava sea,
+    `B4C` tank armor, `REBCO` shield coils, and `Fe`/`UO2`/`TungstenFilament`/
+    `FLiBe`/`Ballast` warheads) with derived Mie–Grüneisen Hugoniot parameters.
+  - Created `src/engine/ulgMpmBlastEngine.js` implementing impedance-matched
+    Rankine–Hugoniot impacts (`evaluateMieGruneisenImpactShock`),
+    Phase-Segregated Helmholtz EOS (`evaluateHelmholtzPhaseEosF64`), Eshkol
+    Kirchhoff stress (`eshkolIsoPressure`), conservative Stefan thermal/melt
+    inversion (`stefanTemperature`/`stefanMeltFraction`), optical Drude-Lorentz
+    & Cauchy laser ablation (`evaluateOpticalRefractiveIndex`), structural
+    yield/spall building fracture & tank shock impulse, Planck blackbody
+    emission (`radiationClosure.js`), and a dormant-zero active-zone 3D
+    quadratic B-spline (`bsplineWeights`) MLS-MPM P2G→Grid→G2P continuum blast,
+    rubble, and ocean-quench steam solver with `sf64` coordinates.
+  - Upgraded `src/engine/ulgWebGpuAccelerator.js` to upload packed `ULGMB01`
+    materials (`packSf64MaterialTable`) and execute ULG's
+    `MIE_GRUNEISEN_WGSL_SNIPPET` compute pass on WebGPU with clean CPU fallback.
+  - Wired `src/engine/ulgPlanetaryPhysics.js`, `src/renderer/ObliterateArenaScene.js`,
+    and `src/App.jsx` so particles and expanding shock fronts render strictly
+    from validated read-only `ViewFrameDescriptor` snapshots
+    (`getInternalViewSnapshots`) with Planck crater glow and live GPa/K/MPM HUD
+    telemetry.
+- Added `tests/unit/engine/ulgMpmBlastEngine.test.js`, extended
+  `scripts/verify-multiplayer-e2e.mjs`, visually inspected mid-blast headless
+  Chrome frames on `metro-city` (`36.6 GPa`, `5195 K`, `74 MPM`) and
+  `europa-ice` (`9.0 GPa`, `693 K`, `60 MPM`), and passed all 5 verification
+  gates (`7/7` test files, `74/74` tests, 0 lint errors, `/docs` built, E2E pass).
+- Detail log: `plan/log/detail/feature--full-ulg2-physics-rebuild.md`.
+
 ## 2026-12-22 — Full 360° miniature-globe tiny planets across all 8 worlds (`feature/full-tiny-planets`)
 
 - Converted all 8 worlds (including Neo-Metropolis, Alpine Citadel, and Orbital
