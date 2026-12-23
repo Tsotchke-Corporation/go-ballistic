@@ -35,6 +35,7 @@ import {
   zsetFromWeighted,
   zsetSize,
 } from "@ulg-core/runtime/dbspLawDag.js";
+import { advanceBody, PHYSICS_DT } from "./ulgMotion.js";
 import { splitF64ToDs } from "@ulg-core/operators/mpmFullSf64Gpu.js";
 import {
   buildCraterTileKey,
@@ -1345,14 +1346,7 @@ export function createUlgPlanetaryEngine({
   /**
    * Instant straight-line Plasma Laser raycast (ignores gravity & wind!).
    */
-  function fireLaserBeam({
-    id = null,
-    shooterId = "local",
-    weaponId = "laser",
-    origin,
-    direction,
-    players = [],
-  }) {
+  function traceLaser({ shooterId, weaponId, origin, direction, players }) {
     const weapon = getWeaponSpec(weaponId);
     const start = [origin[0], origin[1], origin[2]];
     const dir = normalize3(direction);
@@ -1418,6 +1412,19 @@ export function createUlgPlanetaryEngine({
       }
     }
 
+    return { start, hitPos, hitEntity, didHit };
+  }
+
+  function fireLaserBeam({
+    id = null,
+    shooterId = "local",
+    weaponId = "laser",
+    origin,
+    direction,
+    players = [],
+  }) {
+    const weapon = getWeaponSpec(weaponId);
+    const { start, hitPos, hitEntity, didHit } = traceLaser({ shooterId, weaponId, origin, direction, players });
     const ablation = solveUlgLaserAblation({
       weaponSpec: weapon,
       targetMaterial: material,
@@ -1507,50 +1514,11 @@ export function createUlgPlanetaryEngine({
       };
     }
 
-    const speedMS = Number.isFinite(initialSpeedMS)
-      ? initialSpeedMS
-      : computeMuzzleSpeedMS(velocityPct, getSurfaceGravity(), topology);
-
-    const projId = String(id || `proj-${shooterId}-${projectileSeq++}`);
-    const launchOffset = isSubmunition ? 0.15 : 1.35;
-    const px = startPos[0] + dir[0] * launchOffset;
-    const py = startPos[1] + dir[1] * launchOffset;
-    const pz = startPos[2] + dir[2] * launchOffset;
-
-    const proj = {
-      id: projId,
-      shooterId,
-      weaponId: weapon.id,
-      behavior: weapon.behavior || "ballistic",
-      isSubmunition: Boolean(isSubmunition),
-      homing: Boolean(homing),
-      rolling: false,
-      rollAgeS: 0,
-      maxRollS: weapon.maxRollS || 4.5,
-      hopsRemaining:
-        Number.isInteger(hopsRemaining)
-          ? hopsRemaining
-          : weapon.behavior === "leapfrog" && !isSubmunition
-            ? (weapon.hopsRemaining ?? 2)
-            : 0,
-      tunnelStepsRemaining:
-        Number.isInteger(tunnelStepsRemaining)
-          ? tunnelStepsRemaining
-          : weapon.behavior === "digger" && !isSubmunition
-            ? (weapon.tunnelSteps ?? 3)
-            : 0,
-      pos: [px, py, pz],
-      posDs: [splitF64ToDs(px), splitF64ToDs(py), splitF64ToDs(pz)],
-      vel: [dir[0] * speedMS, dir[1] * speedMS, dir[2] * speedMS],
-      trail: [[px, py, pz]],
-      ageS: 0,
-      hasSplit: isSubmunition || weapon.behavior !== "mirv",
-      splitDelayS: 0.85,
-      colorHex: weapon.projectileColorHex,
-      trailColorHex: weapon.trailColorHex,
-      alive: true,
-    };
-
+    const proj = createShell({
+      projId: String(id || `proj-${shooterId}-${projectileSeq++}`),
+      shooterId, weapon, startPos, dir, initialSpeedMS, velocityPct,
+      isSubmunition, homing, hopsRemaining, tunnelStepsRemaining,
+    });
     projectiles.push(proj);
     if (projectiles.length > MAX_PROJECTILES) {
       projectiles.shift();
@@ -1910,6 +1878,284 @@ export function createUlgPlanetaryEngine({
     return { position: proj.position, normal: chosenDir, dir: chosenDir };
   }
 
+  function createShell({
+    projId, shooterId, weapon, startPos, dir, initialSpeedMS, velocityPct,
+    isSubmunition = false, homing, hopsRemaining, tunnelStepsRemaining,
+  }) {
+    const speedMS = Number.isFinite(initialSpeedMS)
+      ? initialSpeedMS
+      : computeMuzzleSpeedMS(velocityPct, getSurfaceGravity(), topology);
+
+    const launchOffset = isSubmunition ? 0.15 : 1.35;
+    const px = startPos[0] + dir[0] * launchOffset;
+    const py = startPos[1] + dir[1] * launchOffset;
+    const pz = startPos[2] + dir[2] * launchOffset;
+
+    return {
+      id: projId,
+      shooterId,
+      weaponId: weapon.id,
+      behavior: weapon.behavior || "ballistic",
+      isSubmunition: Boolean(isSubmunition),
+      homing: Boolean(homing),
+      rolling: false,
+      rollAgeS: 0,
+      maxRollS: weapon.maxRollS || 4.5,
+      hopsRemaining:
+        Number.isInteger(hopsRemaining)
+          ? hopsRemaining
+          : weapon.behavior === "leapfrog" && !isSubmunition
+            ? (weapon.hopsRemaining ?? 2)
+            : 0,
+      tunnelStepsRemaining:
+        Number.isInteger(tunnelStepsRemaining)
+          ? tunnelStepsRemaining
+          : weapon.behavior === "digger" && !isSubmunition
+            ? (weapon.tunnelSteps ?? 3)
+            : 0,
+      pos: [px, py, pz],
+      posDs: [splitF64ToDs(px), splitF64ToDs(py), splitF64ToDs(pz)],
+      vel: [dir[0] * speedMS, dir[1] * speedMS, dir[2] * speedMS],
+      trail: [[px, py, pz]],
+      ageS: 0,
+      hasSplit: isSubmunition || weapon.behavior !== "mirv",
+      splitDelayS: 0.85,
+      colorHex: weapon.projectileColorHex,
+      trailColorHex: weapon.trailColorHex,
+      alive: true,
+    };
+  }
+
+  function shouldSplit(proj) {
+    const radialVel = topology === "terrain" ? proj.vel[1] : dot3(proj.vel, normalize3(proj.pos));
+    return (proj.ageS >= 0.45 && radialVel <= 0.6) || proj.ageS >= 1.15;
+  }
+
+  function advanceInWorld(pos, vel, dt) {
+    const center = topology === "terrain" ? [pos[0], pos[1] - PLANET_RADIUS_M, pos[2]] : null;
+    advanceBody(pos, vel, dt, getGravitationalParameterGM(), center);
+  }
+
+  // Rollers and liquid pools share a sliding contact constraint. Measure
+  // the local slope from the deformed surface, then remove only the normal
+  // component of ULG's free step before snapping to the new ground height.
+  function slideAlongSurface(body, dt, clearance, drag) {
+    const { pos, vel } = body;
+    const sphere = topology === "sphere";
+    const up = sphere ? normalize3(pos) : [0, 1, 0];
+    const axis = Math.abs(up[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const right = normalize3(cross3(up, axis));
+    const forward = cross3(up, right);
+    function slope(tangent) {
+      const height = (step) => {
+        const point = pos.map((v, i) => v + tangent[i] * step);
+        return sphere ? sampleSurfaceAtDirection(point).groundRadius
+          : sampleTerrainAtXZ(point[0], point[2]).surfaceY;
+      };
+      return (height(0.4) - height(-0.4)) / 0.8;
+    }
+    const dx = slope(right);
+    const dz = slope(forward);
+    const normal = normalize3(up.map((v, i) => v - dx * right[i] - dz * forward[i]));
+    const damping = Math.exp(-drag * dt);
+    for (let i = 0; i < 3; i++) vel[i] *= damping;
+    advanceInWorld(pos, vel, dt);
+    const normalSpeed = dot3(vel, normal);
+    for (let i = 0; i < 3; i++) {
+      vel[i] -= normal[i] * normalSpeed;
+      pos[i] -= normal[i] * normalSpeed * dt;
+    }
+    body.pos = projectToSurface(pos, clearance, { includeBuildings: false }).position;
+  }
+
+  function advanceShell(proj, players, dt) {
+    const [px, py, pz] = proj.pos;
+    let ax = windVec[0] * 0.28;
+    let ay = 0;
+    let az = windVec[2] * 0.28;
+
+    // Mag Deflector shields repel incoming enemy shells!
+    for (let p = 0; p < players.length; p += 1) {
+      const pl = players[p];
+      if (!pl || pl.alive === false || pl.id === proj.shooterId) continue;
+      if (pl.shieldType !== "mag" || (pl.shieldHp || 0) <= 0 || !Array.isArray(pl.position)) continue;
+      const dx = px - pl.position[0];
+      const dy = py - pl.position[1];
+      const dz = pz - pl.position[2];
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 0.2 && dist < 9.5) {
+        const strength = 36.0 * (1 - dist / 9.5);
+        ax += (dx / dist) * strength;
+        ay += (dy / dist) * strength;
+        az += (dz / dist) * strength;
+      }
+    }
+
+    // Heat Guidance gently curves shell toward closest enemy tank!
+    if (proj.homing && proj.ageS > 0.25) {
+      let bestDist = Infinity;
+      let bestTarget = null;
+      for (let p = 0; p < players.length; p += 1) {
+        const pl = players[p];
+        if (!pl || pl.alive === false || pl.id === proj.shooterId || !Array.isArray(pl.position)) continue;
+        const d = len3(pl.position[0] - px, pl.position[1] - py, pl.position[2] - pz);
+        if (d < bestDist) {
+          bestDist = d;
+          bestTarget = pl;
+        }
+      }
+      if (bestTarget && bestDist > 0.5 && bestDist < 55) {
+        const toX = (bestTarget.position[0] - px) / bestDist;
+        const toY = (bestTarget.position[1] - py) / bestDist;
+        const toZ = (bestTarget.position[2] - pz) / bestDist;
+        ax += toX * 14.0;
+        ay += toY * 14.0;
+        az += toZ * 14.0;
+      }
+    }
+
+    proj.vel[0] += ax * dt;
+    proj.vel[1] += ay * dt;
+    proj.vel[2] += az * dt;
+    advanceInWorld(proj.pos, proj.vel, dt);
+    for (let i = 0; i < 3; i++) proj.posDs[i] = splitF64ToDs(proj.pos[i]);
+  }
+
+  function shellContact(proj, players) {
+    const [nx, ny, nz] = proj.pos;
+    // Direct player collision
+    let hitEntity = null;
+    for (let p = 0; p < players.length; p += 1) {
+      const pl = players[p];
+      if (!pl || pl.alive === false || !Array.isArray(pl.position)) continue;
+      if (pl.id === proj.shooterId && proj.ageS < 0.75) continue;
+      if (len3(nx - pl.position[0], ny - pl.position[1], nz - pl.position[2]) < TANK_RADIUS_M + 0.8) {
+        hitEntity = { kind: "player", id: pl.id };
+        break;
+      }
+    }
+
+    // Direct target collision
+    if (!hitEntity) {
+      for (let t = 0; t < targets.length; t += 1) {
+        const tgt = targets[t];
+        if (!tgt.alive) continue;
+        if (len3(nx - tgt.position[0], ny - tgt.position[1], nz - tgt.position[2]) < TARGET_RADIUS_M + 1.15) {
+          hitEntity = { kind: "target", id: tgt.id };
+          break;
+        }
+      }
+    }
+
+    // Surface / building collision
+    let hitSurface = false;
+    let impactPos = [nx, ny, nz];
+    if (topology === "terrain") {
+      const surf = sampleTerrainAtXZ(nx, nz, { includeBuildings: true });
+      if (ny <= surf.surfaceY + 0.35) {
+        hitSurface = true;
+        impactPos = [nx, surf.surfaceY, nz];
+      }
+    } else {
+      const r = len3(nx, ny, nz);
+      const dir = normalize3([nx, ny, nz]);
+      const surf = sampleSurfaceAtDirection(dir, { includeBuildings: true });
+      if (r <= surf.radius + 0.42) {
+        hitSurface = true;
+        impactPos = [dir[0] * surf.radius, dir[1] * surf.radius, dir[2] * surf.radius];
+      }
+    }
+    return { hitSurface, hitEntity, impactPos };
+  }
+
+  // Predict only the first leg. No sequence IDs, callbacks, RNG or live
+  // particles are consumed. Other players retain their current poses.
+  function predictTrajectory({
+    origin, direction, velocityPct, shooterId = "local", weaponId = "missile",
+    homing = false, players = [], samples = 64,
+  }) {
+    const weapon = getWeaponSpec(weaponId);
+    if (weapon.behavior === "laser") {
+      const ray = traceLaser({ origin, direction, shooterId, weaponId, players });
+      return { points: [ray.start, ray.hitPos], contact: ray.didHit };
+    }
+    const shell = createShell({
+      shooterId, weapon, startPos: origin, dir: normalize3(direction), velocityPct, homing,
+    });
+    const points = [[...shell.pos]];
+    // Keep every third position for drawing, but test contact every tick.
+    for (let i = 1; i <= (samples - 1) * 3; i++) {
+      shell.ageS += PHYSICS_DT;
+      if (!shell.hasSplit && shouldSplit(shell)) break;
+      advanceShell(shell, players, PHYSICS_DT);
+      const hit = shellContact(shell, players);
+      if (hit.hitSurface || hit.hitEntity) {
+        points.push(hit.impactPos);
+        return { points, contact: true };
+      }
+      if (i % 3 === 0) points.push([...shell.pos]);
+    }
+    return { points, contact: false };
+  }
+
+  // Integrate local and AI tanks against the same ULG field. The contact
+  // constraint removes inward motion at a roof or the deformed crust.
+  function stepTank(state, dt, { drive = [0, 0, 0], hasChute = false } = {}) {
+    const sphere = topology === "sphere";
+    const pos = [...state.position];
+    const height = (p) => sphere ? Math.hypot(...p) : p[1];
+    const start = height(pos);
+    const up = sphere ? normalize3(pos) : [0, 1, 0];
+    const speed = 7.2 * (preset.movementSpeedMultiplier || 1);
+    const motor = drive.map((x) => x * speed);
+    const velocity = state.velocity ? [...state.velocity] : [0, 0, 0];
+    const vertical = dot3(velocity, up);
+    const drop = (state.takeoff ?? start) - start;
+    const chute = state.chute || (hasChute && drop > 2.2 && vertical < -2);
+    for (let i = 0; i < 3; i++) {
+      // Damp the lateral part of a shock impulse independently of the engine.
+      const tangent = velocity[i] - vertical * up[i];
+      velocity[i] = tangent * Math.exp(-4 * dt) + motor[i]
+        + up[i] * (chute ? Math.max(vertical, -3.4) : vertical);
+    }
+    advanceInWorld(pos, velocity, dt);
+    const distance = Math.hypot(...motor) * dt;
+    for (let i = 0; i < 3; i++) velocity[i] -= motor[i];
+    let support = projectToSurface(pos);
+    const sea = preset.seaRadius;
+    const deep = sphere && Number.isFinite(sea) && support.surface.radius < sea - 0.15;
+    const blocked = height(support.position) > start + 2.4 || (distance > 0 && deep);
+    if (blocked) {
+      const rise = height(pos) - start;
+      const v = dot3(velocity, up);
+      for (let i = 0; i < 3; i++) {
+        pos[i] = state.position[i] + up[i] * rise;
+        velocity[i] = up[i] * v;
+      }
+      support = projectToSurface(pos);
+    }
+    const downSpeed = -dot3(velocity, support.normal);
+    const landed = height(pos) <= height(support.position) && downSpeed >= 0;
+    const position = landed ? support.position : pos;
+    if (landed) {
+      for (let i = 0; i < 3; i++) velocity[i] += downSpeed * support.normal[i];
+    }
+    const drowned = sphere
+      ? Number.isFinite(sea) && height(position) - TANK_RADIUS_M < sea - 0.38
+      : position[1] <= (preset.seaLevelY ?? -4.2) + 0.45;
+    return {
+      position, velocity, takeoff: landed ? null : Math.max(start, state.takeoff ?? start),
+      chute: Boolean(chute && !landed), usedChute: Boolean(chute && landed),
+      distance: blocked ? 0 : distance, drowned,
+      damage: landed && !chute && downSpeed > 10.5 ? Math.round((downSpeed - 9.5) * 4.5) : 0,
+    };
+  }
+
+  function applyTankImpulse(state, knockback) {
+    const velocity = state.velocity || [0, 0, 0];
+    return { ...state, velocity: velocity.map((v, i) => v + knockback[i]) };
+  }
+
   /**
    * Advance the simulation by `dtS` seconds:
    *  - Thermal crater cooling
@@ -1917,9 +2163,8 @@ export function createUlgPlanetaryEngine({
    *  - Flowing Napalm pools
    *  - Ejecta particles & laser beam fadeouts
    */
-  function step(dtS = 1 / 60, { players = [] } = {}) {
-    const dt = clamp(Number(dtS) || 1 / 60, 1e-4, 0.05);
-    const gSurf = getSurfaceGravity();
+  function step(dtS = PHYSICS_DT, { players = [] } = {}) {
+    const dt = clamp(Number(dtS) || PHYSICS_DT, 1e-4, 0.05);
     const GM = getGravitationalParameterGM();
     simTimeS += dt;
     tickCount += 1;
@@ -1981,11 +2226,7 @@ export function createUlgPlanetaryEngine({
 
       // MIRV & Death's Head split near apex or timer!
       if (!proj.hasSplit) {
-        const radialVel =
-          topology === "terrain"
-            ? proj.vel[1]
-            : dot3(proj.vel, normalize3(proj.pos));
-        if ((proj.ageS >= 0.45 && radialVel <= 0.6) || proj.ageS >= 1.15) {
+        if (shouldSplit(proj)) {
           proj.hasSplit = true;
           const spec = getWeaponSpec(proj.weaponId);
           const velNorm = normalize3(proj.vel);
@@ -2024,50 +2265,11 @@ export function createUlgPlanetaryEngine({
       // Ground-hugging Roller / Heavy Roller downhill physics!
       if (proj.rolling) {
         proj.rollAgeS += dt;
-        const eps = 0.85;
-        let detonateRoller = proj.rollAgeS >= proj.maxRollS;
-
-        if (topology === "terrain") {
-          const hC = sampleTerrainAtXZ(proj.pos[0], proj.pos[2]).surfaceY;
-          const gx = (sampleTerrainAtXZ(proj.pos[0] + eps, proj.pos[2]).surfaceY - hC) / eps;
-          const gz = (sampleTerrainAtXZ(proj.pos[0], proj.pos[2] + eps).surfaceY - hC) / eps;
-          proj.vel[0] = (proj.vel[0] - gx * gSurf * 1.6 * dt) * (1 - 0.35 * dt);
-          proj.vel[2] = (proj.vel[2] - gz * gSurf * 1.6 * dt) * (1 - 0.35 * dt);
-          proj.pos[0] += proj.vel[0] * dt;
-          proj.pos[2] += proj.vel[2] * dt;
-          const nextSurf = sampleTerrainAtXZ(proj.pos[0], proj.pos[2]);
-          proj.pos[1] = nextSurf.surfaceY + 0.45;
-          if (Math.hypot(proj.vel[0], proj.vel[2]) < 1.1 && proj.rollAgeS > 0.6) {
-            detonateRoller = true;
-          }
-          if (proj.pos[1] < (preset.seaLevelY ?? -4.2) + 0.2) {
-            detonateRoller = true;
-          }
-        } else {
-          // Spherical downhill roll into craters!
-          const n = normalize3(proj.pos);
-          const ref = Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
-          const t1 = normalize3(cross3(n, ref));
-          const t2 = normalize3(cross3(n, t1));
-          const r0 = sampleSurfaceAtDirection(n).radius;
-          const r1 = sampleSurfaceAtDirection(normalize3([n[0] + t1[0] * 0.04, n[1] + t1[1] * 0.04, n[2] + t1[2] * 0.04])).radius;
-          const r2 = sampleSurfaceAtDirection(normalize3([n[0] + t2[0] * 0.04, n[1] + t2[1] * 0.04, n[2] + t2[2] * 0.04])).radius;
-          const g1 = (r1 - r0) / 0.8;
-          const g2 = (r2 - r0) / 0.8;
-          proj.vel[0] = (proj.vel[0] - (t1[0] * g1 + t2[0] * g2) * gSurf * dt) * (1 - 0.3 * dt);
-          proj.vel[1] = (proj.vel[1] - (t1[1] * g1 + t2[1] * g2) * gSurf * dt) * (1 - 0.3 * dt);
-          proj.vel[2] = (proj.vel[2] - (t1[2] * g1 + t2[2] * g2) * gSurf * dt) * (1 - 0.3 * dt);
-          const nextDir = normalize3([
-            proj.pos[0] + proj.vel[0] * dt,
-            proj.pos[1] + proj.vel[1] * dt,
-            proj.pos[2] + proj.vel[2] * dt,
-          ]);
-          const nr = sampleSurfaceAtDirection(nextDir).radius + 0.45;
-          proj.pos = [nextDir[0] * nr, nextDir[1] * nr, nextDir[2] * nr];
-          if (len3(proj.vel[0], proj.vel[1], proj.vel[2]) < 1.2 && proj.rollAgeS > 0.6) {
-            detonateRoller = true;
-          }
-        }
+        const flat = topology === "terrain";
+        slideAlongSurface(proj, dt, 0.45, flat ? 0.35 : 0.3);
+        let detonateRoller = proj.rollAgeS >= proj.maxRollS ||
+          (proj.rollAgeS > 0.6 && Math.hypot(...proj.vel) < (flat ? 1.1 : 1.2)) ||
+          (flat && proj.pos[1] < (preset.seaLevelY ?? -4.2) + 0.2);
 
         proj.posDs = [splitF64ToDs(proj.pos[0]), splitF64ToDs(proj.pos[1]), splitF64ToDs(proj.pos[2])];
         if (tickCount % 2 === 0) {
@@ -2106,86 +2308,8 @@ export function createUlgPlanetaryEngine({
         continue;
       }
 
-      // Compute acceleration: gravity + 3D wind + Heat Guidance + Mag Deflector repulsion!
-      const computeAccel = (px, py, pz) => {
-        let ax = windVec[0] * 0.28;
-        let ay = 0;
-        let az = windVec[2] * 0.28;
-
-        if (topology === "terrain") {
-          ay -= gSurf;
-        } else {
-          const r = Math.max(4.0, len3(px, py, pz));
-          const invR3 = -GM / (r * r * r);
-          ax += px * invR3;
-          ay += py * invR3;
-          az += pz * invR3;
-        }
-
-        // Mag Deflector shields repel incoming enemy shells!
-        for (let p = 0; p < players.length; p += 1) {
-          const pl = players[p];
-          if (!pl || pl.alive === false || pl.id === proj.shooterId) continue;
-          if (pl.shieldType !== "mag" || (pl.shieldHp || 0) <= 0 || !Array.isArray(pl.position)) continue;
-          const dx = px - pl.position[0];
-          const dy = py - pl.position[1];
-          const dz = pz - pl.position[2];
-          const dist = Math.hypot(dx, dy, dz);
-          if (dist > 0.2 && dist < 9.5) {
-            const strength = 36.0 * (1 - dist / 9.5);
-            ax += (dx / dist) * strength;
-            ay += (dy / dist) * strength;
-            az += (dz / dist) * strength;
-          }
-        }
-
-        // Heat Guidance gently curves shell toward closest enemy tank!
-        if (proj.homing && proj.ageS > 0.25) {
-          let bestDist = Infinity;
-          let bestTarget = null;
-          for (let p = 0; p < players.length; p += 1) {
-            const pl = players[p];
-            if (!pl || pl.alive === false || pl.id === proj.shooterId || !Array.isArray(pl.position)) continue;
-            const d = len3(pl.position[0] - px, pl.position[1] - py, pl.position[2] - pz);
-            if (d < bestDist) {
-              bestDist = d;
-              bestTarget = pl;
-            }
-          }
-          if (bestTarget && bestDist > 0.5 && bestDist < 55) {
-            const toX = (bestTarget.position[0] - px) / bestDist;
-            const toY = (bestTarget.position[1] - py) / bestDist;
-            const toZ = (bestTarget.position[2] - pz) / bestDist;
-            ax += toX * 14.0;
-            ay += toY * 14.0;
-            az += toZ * 14.0;
-          }
-        }
-
-        return [ax, ay, az];
-      };
-
-      // Symplectic Velocity-Verlet step with ULG 2.0 sf64 coordinate pair
-      const [ax0, ay0, az0] = computeAccel(proj.pos[0], proj.pos[1], proj.pos[2]);
-      const vxHalf = proj.vel[0] + 0.5 * ax0 * dt;
-      const vyHalf = proj.vel[1] + 0.5 * ay0 * dt;
-      const vzHalf = proj.vel[2] + 0.5 * az0 * dt;
-
-      const nx = proj.pos[0] + vxHalf * dt;
-      const ny = proj.pos[1] + vyHalf * dt;
-      const nz = proj.pos[2] + vzHalf * dt;
-      proj.pos[0] = nx;
-      proj.pos[1] = ny;
-      proj.pos[2] = nz;
-      proj.posDs[0] = splitF64ToDs(nx);
-      proj.posDs[1] = splitF64ToDs(ny);
-      proj.posDs[2] = splitF64ToDs(nz);
-
-      const [ax1, ay1, az1] = computeAccel(nx, ny, nz);
-      proj.vel[0] = vxHalf + 0.5 * ax1 * dt;
-      proj.vel[1] = vyHalf + 0.5 * ay1 * dt;
-      proj.vel[2] = vzHalf + 0.5 * az1 * dt;
-
+      advanceShell(proj, players, dt);
+      const [nx, ny, nz] = proj.pos;
       if (tickCount % 2 === 0) {
         proj.trail.push([nx, ny, nz]);
         if (proj.trail.length > 42) proj.trail.shift();
@@ -2204,55 +2328,15 @@ export function createUlgPlanetaryEngine({
         continue;
       }
 
-      // Direct player collision
-      let hitEntity = null;
-      for (let p = 0; p < players.length; p += 1) {
-        const pl = players[p];
-        if (!pl || pl.alive === false || !Array.isArray(pl.position)) continue;
-        if (pl.id === proj.shooterId && proj.ageS < 0.75) continue;
-        if (len3(nx - pl.position[0], ny - pl.position[1], nz - pl.position[2]) < TANK_RADIUS_M + 0.8) {
-          hitEntity = { kind: "player", id: pl.id };
-          break;
-        }
-      }
-
-      // Direct target collision
-      if (!hitEntity) {
-        for (let t = 0; t < targets.length; t += 1) {
-          const tgt = targets[t];
-          if (!tgt.alive) continue;
-          if (len3(nx - tgt.position[0], ny - tgt.position[1], nz - tgt.position[2]) < TARGET_RADIUS_M + 1.15) {
-            hitEntity = { kind: "target", id: tgt.id };
-            break;
-          }
-        }
-      }
-
-      // Surface / building collision
-      let hitSurface = false;
-      let impactPos = [nx, ny, nz];
-      if (topology === "terrain") {
-        const surf = sampleTerrainAtXZ(nx, nz, { includeBuildings: true });
-        if (ny <= surf.surfaceY + 0.35) {
-          hitSurface = true;
-          impactPos = [nx, surf.surfaceY, nz];
-        }
-      } else {
-        const r = len3(nx, ny, nz);
-        const dir = normalize3([nx, ny, nz]);
-        const surf = sampleSurfaceAtDirection(dir, { includeBuildings: true });
-        if (r <= surf.radius + 0.42) {
-          hitSurface = true;
-          impactPos = [dir[0] * surf.radius, dir[1] * surf.radius, dir[2] * surf.radius];
-        }
-      }
-
+      const { hitSurface, hitEntity, impactPos } = shellContact(proj, players);
       if (hitEntity || hitSurface) {
         // Roller switches into downhill rolling mode on first surface contact!
         if (proj.behavior === "roller" && !hitEntity && !proj.rolling) {
           proj.rolling = true;
-          proj.pos = [impactPos[0], impactPos[1] + 0.45, impactPos[2]];
-          proj.vel = [proj.vel[0] * 0.55, 0, proj.vel[2] * 0.55];
+          const up = topology === "sphere" ? normalize3(impactPos) : [0, 1, 0];
+          const radial = dot3(proj.vel, up);
+          proj.pos = impactPos.map((x, i) => x + up[i] * 0.45);
+          proj.vel = proj.vel.map((v, i) => (v - radial * up[i]) * 0.55);
           continue;
         }
 
@@ -2280,37 +2364,7 @@ export function createUlgPlanetaryEngine({
         napalmPools.splice(i, 1);
         continue;
       }
-      if (topology === "terrain") {
-        const eps = 0.7;
-        const hC = sampleTerrainAtXZ(pool.pos[0], pool.pos[2]).surfaceY;
-        const gx = (sampleTerrainAtXZ(pool.pos[0] + eps, pool.pos[2]).surfaceY - hC) / eps;
-        const gz = (sampleTerrainAtXZ(pool.pos[0], pool.pos[2] + eps).surfaceY - hC) / eps;
-        pool.vel[0] = (pool.vel[0] - gx * gSurf * 0.8 * dt) * (1 - 1.6 * dt);
-        pool.vel[2] = (pool.vel[2] - gz * gSurf * 0.8 * dt) * (1 - 1.6 * dt);
-        pool.pos[0] += pool.vel[0] * dt;
-        pool.pos[2] += pool.vel[2] * dt;
-        pool.pos[1] = sampleTerrainAtXZ(pool.pos[0], pool.pos[2]).surfaceY + 0.3;
-      } else {
-        const n = normalize3(pool.pos);
-        const ref = Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
-        const t1 = normalize3(cross3(n, ref));
-        const t2 = normalize3(cross3(n, t1));
-        const r0 = sampleSurfaceAtDirection(n).groundRadius;
-        const r1 = sampleSurfaceAtDirection(normalize3([n[0] + t1[0] * 0.04, n[1] + t1[1] * 0.04, n[2] + t1[2] * 0.04])).groundRadius;
-        const r2 = sampleSurfaceAtDirection(normalize3([n[0] + t2[0] * 0.04, n[1] + t2[1] * 0.04, n[2] + t2[2] * 0.04])).groundRadius;
-        const g1 = (r1 - r0) / 0.8;
-        const g2 = (r2 - r0) / 0.8;
-        pool.vel[0] = (pool.vel[0] - (t1[0] * g1 + t2[0] * g2) * gSurf * 0.65 * dt) * (1 - 1.4 * dt);
-        pool.vel[1] = (pool.vel[1] - (t1[1] * g1 + t2[1] * g2) * gSurf * 0.65 * dt) * (1 - 1.4 * dt);
-        pool.vel[2] = (pool.vel[2] - (t1[2] * g1 + t2[2] * g2) * gSurf * 0.65 * dt) * (1 - 1.4 * dt);
-        const nextDir = normalize3([
-          pool.pos[0] + pool.vel[0] * dt,
-          pool.pos[1] + pool.vel[1] * dt,
-          pool.pos[2] + pool.vel[2] * dt,
-        ]);
-        const nr = sampleSurfaceAtDirection(nextDir).groundRadius + 0.3;
-        pool.pos = [nextDir[0] * nr, nextDir[1] * nr, nextDir[2] * nr];
-      }
+      slideAlongSurface(pool, dt, 0.3, topology === "terrain" ? 1.6 : 1.4);
 
       // Burn nearby tanks at ~4 Hz
       if (tickCount % 15 === 0 && typeof onNapalmTick === "function") {
@@ -2651,6 +2705,9 @@ export function createUlgPlanetaryEngine({
     applyBuildingStateList,
     damageBuildingsAt,
     spawnProjectile,
+    predictTrajectory,
+    stepTank,
+    applyTankImpulse,
     fireLaserBeam,
     destroyTargetById,
     evaluateBlastDamage,

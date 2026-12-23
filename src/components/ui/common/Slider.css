@@ -10,7 +10,7 @@
 .slider-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: safe center;
   margin-bottom: 8px;
 }
 
@@ -24,7 +24,7 @@
 
 .slider-value {
   font-size: 16px;
-  color: #00ff00;
+  color: var(--flame);
   font-weight: bold;
   min-width: 60px;
   text-align: right;
@@ -49,9 +49,8 @@
 
 .slider-fill {
   height: 100%;
-  background: linear-gradient(90deg, #00ff00, #44ff44);
+  background: linear-gradient(90deg, var(--flame), #ff6516);
   transition: width 0.1s ease;
-  box-shadow: 0 0 10px rgba(0, 255, 0, 0.5);
 }
 
 .slider-input {

@@ -3,6 +3,8 @@ import { useGameStore } from "../../../state/stores/gameStore";
 import { useAudio } from "../../../hooks/useAudio";
 import { FIRING_MODES } from "../../../engine/scorchedArsenal.js";
 import Button from "../common/Button";
+import Icon from "../common/Icon";
+import title from "../../../assets/wordmark.svg";
 import "./MainMenu.css";
 
 /**
@@ -43,33 +45,31 @@ export default function MainMenu() {
   };
 
   return (
-    <div className="main-menu">
+    <main className="main-menu">
       <div className="menu-content">
-        <h1 className="menu-title">GO BALLISTIC</h1>
-        <p className="menu-subtitle">Scorched Earth × Worms 3D · ULG 2.0 × PeerCompute</p>
-
-        <div className="menu-buttons">
-          <Button onClick={handleMultiplayerWar} size="large" fullWidth>
-            Multiplayer War (Cities &amp; Planets)
+        <h1 className="menu-title"><img src={title} alt="Go Ballistic" /></h1>
+        <p className="menu-subtitle">Orbital artillery</p>
+        <nav className="menu-buttons" aria-label="Game modes">
+          <Button onClick={handleSoloClassic}>
+            <Icon name="tank" /> Solo Classic <Icon name="arrow" />
           </Button>
-          <Button onClick={handleCoopLobby} variant="secondary" size="large" fullWidth>
-            Co-op Target Hunt
+          <Button onClick={handleMultiplayerWar} variant="secondary">
+            <Icon name="war" /> Multiplayer War <Icon name="arrow" />
           </Button>
-          <Button onClick={handleSoloClassic} variant="tertiary" size="medium" fullWidth>
-            Solo Classic
+          <Button onClick={handleCoopLobby} variant="secondary">
+            <Icon name="coop" /> Co-op Target Hunt <Icon name="arrow" />
           </Button>
-          <Button onClick={() => setGameStatus("settings")} variant="tertiary" size="medium" fullWidth>
-            Settings
+        </nav>
+        <div className="menu-links">
+          <Button onClick={() => setGameStatus("settings")} variant="tertiary">
+            <Icon name="gear" /> Settings
           </Button>
-          <Button onClick={() => setGameStatus("credits")} variant="tertiary" size="medium" fullWidth>
-            Credits
+          <Button onClick={() => setGameStatus("credits")} variant="tertiary">
+            <Icon name="info" /> Credits
           </Button>
-        </div>
-
-        <div className="menu-version">
-          v0.1.0 · 16 Scorched Weapons · 8 Destructible Worlds · PeerCompute P2P
         </div>
       </div>
-    </div>
+      <footer className="menu-version">v0.1.0 <span /> ULG 2.0 <span /> PeerCompute</footer>
+    </main>
   );
 }

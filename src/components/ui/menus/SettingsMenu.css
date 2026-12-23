@@ -4,17 +4,18 @@
   left: 0;
   width: 100vw;
   height: 100vh;
-  background: linear-gradient(135deg, #000000 0%, #0a0a0a 50%, #000000 100%);
+  background: var(--backdrop);
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   z-index: 1000;
   animation: fadeIn 0.3s ease;
 }
 
 .settings-content {
-  background: rgba(0, 0, 0, 0.9);
-  border: clamp(2px, 0.3vw, 3px) solid rgba(0, 255, 0, 0.3);
+  box-sizing: border-box;
+  background: var(--slate);
+  border: clamp(2px, 0.3vw, 3px) solid var(--edge);
   border-radius: clamp(10px, 1.5vw, 15px);
   padding: clamp(20px, 4vw, 40px);
   max-width: 90vw;
@@ -25,12 +26,12 @@
 }
 
 .settings-title {
-  font-size: clamp(28px, 5vw, 48px);
-  color: #00ff00;
-  text-align: center;
-  margin: 0 0 clamp(15px, 3vh, 30px) 0;
-  text-shadow: 0 0 clamp(10px, 2vw, 20px) #00ff00;
-  letter-spacing: clamp(1px, 0.3vw, 3px);
+  margin: 0 0 12px;
+  color: #fff;
+  font: 800 clamp(28px, 4vw, 40px)/1 var(--display);
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  transform: skewX(-8deg);
 }
 
 .settings-section {
@@ -44,7 +45,8 @@
 }
 
 .settings-section h3 {
-  color: white;
+  font-family: var(--display);
+  color: var(--ice);
   font-size: clamp(16px, 2vw, 20px);
   margin: 0 0 clamp(10px, 2vh, 20px) 0;
   letter-spacing: clamp(0.5px, 0.1vw, 1px);
@@ -75,10 +77,9 @@
 }
 
 .toggle-button.active {
-  background: #00ff00;
-  border-color: #00ff00;
+  background: var(--flame);
+  border-color: var(--flame);
   color: black;
-  box-shadow: 0 0 10px #00ff00;
 }
 
 .toggle-button:hover {
@@ -86,7 +87,7 @@
 }
 
 .toggle-button.active:hover {
-  background: #00dd00;
+  background: #ffbf69;
 }
 
 .settings-actions {

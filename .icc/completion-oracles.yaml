@@ -1,0 +1,40 @@
+oracles:
+  - name: orbital-art-ulg
+    description: ULG-backed game simulation, rendering and static multiplayer build
+    subject_model: One local build of the Go Ballistic browser game and its pinned submodules
+    assumes: Headless Chrome exercises the built docs directory. Same-browser tabs cover local replication. Hardware GPU performance and public relay availability require separate measurements.
+    authored: "2026-12-22"
+    criteria:
+      - id: architecture
+        kind: model_verified
+        model_name: go-ballistic-ulg
+        severity: high
+        label: Verify the ULG, renderer and network boundaries
+      - &project_check
+        id: pins
+        kind: runtime_event
+        event_kinds: [test_result]
+        event_schemas: [icc.test_execution.v1]
+        event_contract_ids: [icc.test_execution.v1]
+        event_lanes: [tests]
+        event_names: [gb-submodules]
+        event_statuses: [PASS]
+        event_source_policy: exact_clean_current
+        severity: high
+        label: Verify ULG and PeerCompute pins and runtime files
+      - <<: *project_check
+        id: unit
+        event_names: [gb-unit]
+        label: Pass motion, materials, multiplayer and UI tests
+      - <<: *project_check
+        id: lint
+        event_names: [gb-lint]
+        label: Pass ESLint
+      - <<: *project_check
+        id: build
+        event_names: [gb-build]
+        label: Build the static Pages game with local assets
+      - <<: *project_check
+        id: browser
+        event_names: [gb-browser]
+        label: Exercise the built arena, material bank, ULG impact and two-tab synchronization

@@ -1,0 +1,18 @@
+{
+  "justifications": [
+    {
+      "path": "src/engine/ulgPlanetaryPhysics.js",
+      "status": "legacy boundary under review",
+      "task_id": "orbital-art-ulg",
+      "reason": "The engine facade owns one match's mutable crater index, building support queries, projectile sequence and impact callbacks. Preview and live shots must read the same state without duplicating the world or advancing its sequence.",
+      "mitigation": "The ulgMotion module isolates the pinned ULG step. Extract surface sampling behind read-only queries before splitting the projectile loop. Check sight parity, building support and late-join replay after each move."
+    },
+    {
+      "path": "src/renderer/ObliterateArenaScene.js",
+      "status": "legacy boundary under review",
+      "task_id": "orbital-art-ulg",
+      "reason": "The legacy scene owns the animation loop and must stop callbacks, dispose GPU resources and retire the debug handle together when a React match unmounts. Handing resources to independent owners risks keeping a previous match alive.",
+      "mitigation": "The orbitalMaterials module creates the sky, crust and sea shaders. Keep disposal with the owning scene. Extract the projectile visual pool next with explicit sync and dispose methods and check pause, return and relaunch in the browser."
+    }
+  ]
+}

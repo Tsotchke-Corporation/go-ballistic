@@ -23,6 +23,7 @@ import {
   stefanMeltFraction,
   stefanTemperature,
 } from "@ulg-core/pkg/operators.js";
+import { advanceBody } from "./ulgMotion.js";
 import { splitF64ToDs } from "@ulg-core/operators/mpmFullSf64Gpu.js";
 import { evaluateHelmholtzPhaseEosF64 } from "@ulg-core/operators/helmholtzPhaseEosGpu.js";
 import {
@@ -711,7 +712,7 @@ export function createUlgMpmBlastEngine({
       }
     }
 
-    // 5. MLS-MPM G2P + sf64 Advection + Spherical Gravity + Planet/Sea Contact + Stefan/Planck Cooling
+    // 5. MLS-MPM G2P + ULG N-body advection + Planet/Sea Contact + Stefan/Planck Cooling
     for (let i = particles.length - 1; i >= 0; i -= 1) {
       const p = particles[i];
       p.age += dt;
@@ -760,12 +761,6 @@ export function createUlgMpmBlastEngine({
       }
 
       // Spherical gravity + buoyant lift for hot plasma/gas + 3D wind drag
-      const r = Math.max(5.0, Math.hypot(p.pos[0], p.pos[1], p.pos[2]));
-      const invR = 1.0 / r;
-      const nx = p.pos[0] * invR;
-      const ny = p.pos[1] * invR;
-      const nz = p.pos[2] * invR;
-      const gMag = gravityGM / (r * r);
       const buoyancy =
         p.phase === ULG_PHASE_CODES.PLASMA
           ? -0.35
@@ -773,17 +768,10 @@ export function createUlgMpmBlastEngine({
             ? -0.45
             : 1.0;
 
-      p.vel[0] += (-nx * gMag * buoyancy + windVec[0] * 0.22) * dt;
-      p.vel[1] += (-ny * gMag * buoyancy) * dt;
-      p.vel[2] += (-nz * gMag * buoyancy + windVec[2] * 0.22) * dt;
-
-      // Symplectic sf64 double-single position integration
-      const nextX = p.pos[0] + p.vel[0] * dt;
-      const nextY = p.pos[1] + p.vel[1] * dt;
-      const nextZ = p.pos[2] + p.vel[2] * dt;
-      p.pos[0] = nextX;
-      p.pos[1] = nextY;
-      p.pos[2] = nextZ;
+      p.vel[0] += windVec[0] * 0.22 * dt;
+      p.vel[2] += windVec[2] * 0.22 * dt;
+      advanceBody(p.pos, p.vel, dt, gravityGM * buoyancy);
+      const [nextX, nextY, nextZ] = p.pos;
 
       // Exact spherical crust & ocean-quench contact!
       const newR = Math.hypot(nextX, nextY, nextZ) || planetRadiusM;

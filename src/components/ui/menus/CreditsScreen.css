@@ -6,11 +6,12 @@
 }
 
 .credits-title {
-  font-size: clamp(32px, 7vw, 56px);
-  color: #00ff00;
-  margin: 0 0 clamp(20px, 4vh, 40px) 0;
-  text-shadow: 0 0 clamp(15px, 3vw, 25px) #00ff00;
-  letter-spacing: clamp(2px, 0.6vw, 6px);
+  margin: 0 0 12px;
+  color: #fff;
+  font: 800 clamp(28px, 4vw, 40px)/1 var(--display);
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  transform: skewX(-8deg);
 }
 
 .credits-content {
@@ -20,15 +21,14 @@
 .credits-company {
   font-size: clamp(18px, 3.5vw, 28px);
   font-weight: bold;
-  color: #00ff00;
-  text-shadow: 0 0 clamp(8px, 1.5vw, 12px) #00ff00;
+  color: var(--flame);
   margin: clamp(15px, 3vh, 25px) 0 clamp(8px, 1.5vh, 12px) 0;
   letter-spacing: clamp(1px, 0.3vw, 3px);
 }
 
 .credits-team {
   font-size: clamp(14px, 2.5vw, 18px);
-  color: #ffff00;
+  color: var(--ice);
   margin: 0 0 clamp(25px, 5vh, 40px) 0;
 }
 
