@@ -120,6 +120,7 @@ export async function createUlgWebGpuAccelerator(initialMaterials = null) {
   let bindGroupH = null;
   let dispatches = 0;
   let uploadedMaterialCount = 0;
+  let fallbackReason = null;
 
   if (typeof globalThis.navigator !== "undefined" && globalThis.navigator?.gpu?.requestAdapter) {
     try {
@@ -131,7 +132,7 @@ export async function createUlgWebGpuAccelerator(initialMaterials = null) {
         null,
       );
       if (adapter) {
-        device = await withTimeout(adapter.requestDevice(), 1500, null);
+        device = await withTimeout(adapter.requestDevice(), 8000, null);
         if (!device) {
           throw new Error("WebGPU requestDevice timed out");
         }
@@ -162,7 +163,7 @@ export async function createUlgWebGpuAccelerator(initialMaterials = null) {
         );
         device.queue.writeBuffer(gpuHandles.ulg_gpu_arena_get(matTableH), 0, packedMats);
 
-        pipelineH = gpuHandles.ulg_gpu_pipeline_create(
+        pipelineH = gpuHandles.ulg_gpu_pipeline_compile(
           SHOCKWAVE_WGSL,
           "shockwave_step",
           "go-ballistic-mie-gruneisen-shockwave",
@@ -173,9 +174,10 @@ export async function createUlgWebGpuAccelerator(initialMaterials = null) {
           [2, matTableH],
         ]);
       }
-    } catch {
+    } catch (error) {
       device = null;
       gpuHandles = null;
+      fallbackReason = String(error?.message || error).slice(0, 200);
     }
   }
 
@@ -232,24 +234,19 @@ export async function createUlgWebGpuAccelerator(initialMaterials = null) {
 
       device.queue.writeBuffer(gpuHandles.ulg_gpu_arena_get(paramsH), 0, buf);
       const encH = gpuHandles.ulg_gpu_encoder_begin("go-ballistic-mie-gruneisen-shockwave");
-      const enc = gpuHandles.ulg_gpu_encoder_get(encH);
-      const pass = enc.beginComputePass();
-      pass.setPipeline(gpuHandles.ulg_gpu_pipeline_get(pipelineH));
-      pass.setBindGroup(0, gpuHandles.ulg_gpu_bind_group_get(bindGroupH));
-      pass.dispatchWorkgroups(1);
-      pass.end();
-      device.queue.submit([enc.finish()]);
-      gpuHandles.ulg_gpu_encoder_release(encH);
+      gpuHandles.ulg_gpu_dispatch_pass(encH, [[pipelineH, bindGroupH, 1]]);
+      gpuHandles.ulg_gpu_submit(encH);
       dispatches += 1;
       return true;
-    } catch {
+    } catch (error) {
+      fallbackReason = String(error?.message || error).slice(0, 200);
       return false;
     }
   }
 
   function destroy() {
     try {
-      gpuHandles?.ulg_gpu_dispose_all?.();
+      gpuHandles?.ulg_gpu_destroy_owned([paramsH, sectorsH, matTableH].filter(Boolean));
     } catch {
       // ignore cleanup failures
     }
@@ -264,6 +261,7 @@ export async function createUlgWebGpuAccelerator(initialMaterials = null) {
 
   return {
     available: Boolean(device),
+    getDevice: () => device,
     hardwareTier,
     capabilityProfile,
     gpuHub,
@@ -274,6 +272,7 @@ export async function createUlgWebGpuAccelerator(initialMaterials = null) {
       hardwareTier,
       dispatches,
       uploadedMaterialCount,
+      fallbackReason,
       mode: device ? "webgpu+ulg2-mie-gruneisen" : "cpu-ulg2-mls-mpm",
     }),
     destroy,

@@ -713,9 +713,9 @@ body {
   .hud-top-left { width: 51vw; }
   .hud-top-right { width: 42vw; z-index: 22; }
   @media (min-height: 541px), (orientation: portrait) {
-    .hud-top-left:has(.hud-bar-group:nth-child(3)) ~ .hud-top-center { top: 184px; }
+    .hud-top-left:has(.hud-bar-group:nth-child(3)) ~ .hud-top-center { top: 232px; }
   }
-  .hud-top-center { top: 155px; width: calc(100% - 16px); }
+  .hud-top-center { top: 202px; width: calc(100% - 16px); }
   .hud-room-pill { font-size: 12px; }
   .hud-score-main { font-size: 19px; }
   .hud-weapon-dock {

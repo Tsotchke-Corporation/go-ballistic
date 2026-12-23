@@ -41,6 +41,8 @@ export const useGameStore = create((set, get) => ({
   activeTurnName: null,
   turnSecondsLeft: 25,
   volleyLocked: false,
+  tankSystems: null,
+  weaponStatus: "ready", // 'ready' | 'reloading' | 'in-flight'
   windVec: [0, 0, 0],
 
   // Multiplayer room & identity
@@ -135,6 +137,8 @@ export const useGameStore = create((set, get) => ({
   setPlayerColorHex: (playerColorHex) => set({ playerColorHex }),
   setFragLimit: (fragLimit) => set({ fragLimit: Math.max(1, Math.min(25, Number(fragLimit) || 5)) }),
   setMultiplayerStatus: (multiplayerStatus) => set({ multiplayerStatus }),
+  setTankSystems: (tankSystems) => set({ tankSystems }),
+  setWeaponStatus: (weaponStatus) => set({ weaponStatus }),
   setUlgTelemetry: (ulgTelemetry) => set({ ulgTelemetry }),
   setGpuStats: (gpuStats) => set({ gpuStats }),
   setWindVec: (windVec) => set({ windVec: Array.isArray(windVec) ? [...windVec] : [0, 0, 0] }),

@@ -678,6 +678,12 @@ export async function loadUlgMaterialBank({
 
   if (!bytes) {
     cachedBankPromise = loader;
+    // Share one download between callers, but let the next match try again
+    // after a dropped connection instead of keeping the fallback for good.
+    const forget = () => {
+      if (cachedBankPromise === loader) cachedBankPromise = null;
+    };
+    loader.then((result) => { if (!result.verified) forget(); }, forget);
   }
   return loader;
 }

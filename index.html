@@ -6,6 +6,38 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Go Ballistic — 3D Multi-World Artillery Warfare</title>
     <meta name="x-ogp-key" content="ec5099cb-e662-451c-a59e-a68f47c3d01b">
+    <script>
+      // Pages caches this file for ten minutes, but every release renames the
+      // bundle. Fetch a fresh copy once if the old bundle has already gone.
+      (function () {
+        var KEY = "go-ballistic:recovered-at";
+        function recover() {
+          var last = 0;
+          try { last = Number(sessionStorage.getItem(KEY)) || 0; } catch (e) { return fail(); }
+          if (Date.now() - last < 30000) return fail();
+          try { sessionStorage.setItem(KEY, String(Date.now())); } catch (e) { return fail(); }
+          var url = new URL(location.href);
+          url.searchParams.set("fresh", Date.now().toString(36));
+          location.replace(url);
+        }
+        function fail() {
+          var root = document.getElementById("root");
+          if (!root || root.childElementCount) return;
+          root.innerHTML = '<p style="font:18px system-ui;padding:12vh 8vw;text-align:center">Go Ballistic could not load. Check your connection. <button onclick="location.reload()" style="border:1px solid;padding:8px 18px">Try again</button></p>';
+        }
+        addEventListener("error", function (event) {
+          var el = event.target;
+          if (el && /^(SCRIPT|LINK)$/.test(el.tagName) && /\/assets\//.test(el.src || el.href || "")) {
+            if (document.readyState === "loading") addEventListener("DOMContentLoaded", recover);
+            else recover();
+          }
+        }, true);
+        addEventListener("vite:preloadError", function () {
+          var root = document.getElementById("root");
+          if (!root || !root.childElementCount) recover();
+        });
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

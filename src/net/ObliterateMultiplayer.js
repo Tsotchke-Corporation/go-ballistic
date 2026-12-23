@@ -716,6 +716,7 @@ export function createObliterateMultiplayer({
       shots: Number.isFinite(incomingPose.shots) ? incomingPose.shots : (prev.shots ?? 0),
       score: Number.isFinite(incomingPose.score) ? incomingPose.score : (prev.score ?? 0),
       roundWins: Number.isFinite(incomingPose.roundWins) ? incomingPose.roundWins : (prev.roundWins ?? 0),
+      mechanics: typeof incomingPose.mechanics === "string" ? incomingPose.mechanics.slice(0, 16) : prev.mechanics,
       ready: incomingPose.ready !== undefined ? Boolean(incomingPose.ready) : (prev.ready ?? true),
       shopReady: incomingPose.shopReady !== undefined ? Boolean(incomingPose.shopReady) : Boolean(prev.shopReady),
       volleyLocked: incomingPose.volleyLocked !== undefined ? Boolean(incomingPose.volleyLocked) : Boolean(prev.volleyLocked),
@@ -810,8 +811,11 @@ export function createObliterateMultiplayer({
     }
 
     if (type === "sync-request") {
+      // The newcomer may win the host election with an empty world. Whoever
+      // was hosting before it arrived still has the state it needs.
+      const wasHost = matchConfig.hostPeerId === selfId;
       upsertRemotePeer(fromId, msg.pose || {});
-      if (matchConfig.hostPeerId === selfId) {
+      if (wasHost || matchConfig.hostPeerId === selfId) {
         sendFullSyncState(fromId);
       } else {
         sendPacket({ type: "pose", pose: localPose }, { reliable: false });
@@ -1647,6 +1651,7 @@ export function createObliterateMultiplayer({
     sendChatMessage,
     sendFullSyncState,
     getRemotePeers: () => [...peers.values()],
+    getLocalPose: () => ({ ...localPose }),
     getRemotePeer: (id) => peers.get(id) || null,
     getVolleyOrders: () => new Map(volleyOrders),
     getRoster,

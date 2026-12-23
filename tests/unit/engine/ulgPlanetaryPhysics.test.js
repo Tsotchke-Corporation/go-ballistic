@@ -15,7 +15,7 @@ import {
   createUlgPlanetaryEngine,
   getFibonacciSpawnDirection,
 } from "../../../src/engine/ulgPlanetaryPhysics.js";
-import { createDestructibleBuildingVisual } from "../../../src/renderer/proceduralVisuals.js";
+import { createDestructibleBuildingVisual } from "../../../src/renderer/buildingModels.js";
 import {
   SCORCHED_ACCESSORY_LIST,
   SCORCHED_WEAPON_LIST,

@@ -1,3 +1,4 @@
+import { TANK_PARTS } from "./engine/ulgTankMechanics.js";
 import { useEffect, useRef, useState } from "react";
 import { useGameStore } from "./state/stores/gameStore";
 import { useSettingsStore } from "./state/stores/settingsStore";
@@ -55,6 +56,8 @@ function App() {
   const activeTurnName = useGameStore((s) => s.activeTurnName);
   const turnSecondsLeft = useGameStore((s) => s.turnSecondsLeft);
   const volleyLocked = useGameStore((s) => s.volleyLocked);
+  const weaponStatus = useGameStore((s) => s.weaponStatus);
+  const tankSystems = useGameStore((s) => s.tankSystems);
 
   const velocity = useGameStore((s) => s.weaponConfig.velocity);
   const angle = useGameStore((s) => s.weaponConfig.angle);
@@ -112,6 +115,7 @@ function App() {
   const [joystickActive, setJoystickActive] = useState(false);
   const [aimLockInfo, setAimLockInfo] = useState(null);
   const [liveStatusMsg, setLiveStatusMsg] = useState("");
+  const [contextLosses, setContextLosses] = useState(0);
 
   const victory = gameStatus === "victory";
   const isRoundSummary = gameStatus === "round-summary" || gameStatus === "tournament-over";
@@ -197,6 +201,7 @@ function App() {
         settings: { pixelSize, postProcessing, particleDensity },
       },
       onDefeat: (reason) => setDefeatReason(reason),
+      onContextLost: () => setContextLosses((n) => n + 1),
       onAimTargetChange: (lock) => {
         setAimLockInfo(lock);
         if (lock) {
@@ -227,6 +232,7 @@ function App() {
     postProcessing,
     audio,
     urlParams.relayUrl,
+    contextLosses,
   ]);
 
   // Owned weapons list for carousel & keyboard cycling
@@ -578,6 +584,24 @@ function App() {
               style={{ width: `${hpPct}%`, backgroundColor: hpPct < 30 ? "#ff3b5c" : "#44eab9" }}
             />
           </div>
+          {tankSystems && (
+            <div className="hud-systems" role="group" aria-label="Tank systems">
+              {Object.entries(TANK_PARTS).map(([id, { label }]) => {
+                const health = tankSystems.parts[id];
+                const state = health <= 0.02 ? "out" : health < 0.45 ? "bad" : health < 0.8 ? "worn" : "ok";
+                const alert = id === "fuelTank" && tankSystems.onFire ? "FIRE" : id === "cooling" && tankSystems.hot ? "HOT" : null;
+                return (
+                  <span
+                    key={id}
+                    className={`hud-system ${alert ? "out" : state} ${tankSystems.repairing === id ? "repairing" : ""}`}
+                    title={`${label}: ${Math.round(health * 100)}%${tankSystems.repairing === id ? ", crew repairing" : ""}`}
+                  >
+                    {alert || label}
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {shieldHp > 0 && (
@@ -809,6 +833,13 @@ function App() {
         </div>
       )}
 
+      {!alive && respawnCountdownS === 0 && gameStatus === "playing" && (
+        <div className="hud-respawn-banner">
+          <h2>TANK DESTROYED</h2>
+          <p>Watching until this round ends</p>
+        </div>
+      )}
+
       {/* Bottom-Center: Owned Scorched Earth Weapon Carousel */}
       <div className="hud-weapon-dock">
         {ownedWeapons.map((w, idx) => {
@@ -950,14 +981,18 @@ function App() {
           type="button"
           className="hud-fire-btn"
           onClick={() => arenaRef.current?.fireLocalWeapon()}
-          disabled={!alive || !isMyTurn || volleyLocked}
+          disabled={!alive || !isMyTurn || volleyLocked || weaponStatus !== "ready"}
         >
           <Icon name="sight" />{" "}
           {firingMode === FIRING_MODES.SYNCHRONOUS
             ? volleyLocked
               ? "LOCKED — AWAITING PEERS"
               : `LOCK ${activeWeaponSpec.shortName} (${activeAmmo})`
-            : `FIRE ${activeWeaponSpec.shortName} (${activeAmmo})`}
+            : weaponStatus === "in-flight"
+              ? "SHELL IN FLIGHT"
+              : weaponStatus === "reloading"
+                ? "RELOADING"
+                : `FIRE ${activeWeaponSpec.shortName} (${activeAmmo})`}
         </button>
       </div>
 

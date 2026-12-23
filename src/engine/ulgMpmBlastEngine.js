@@ -16,6 +16,7 @@
  *  - `@ulg-view/renderContract.js`: `ULG_PHASE_CODES`, `evaluateOpticalRefractiveIndex`
  */
 
+import { detonateCharge } from "./ulgEnergetics.js";
 import {
   DEFAULT_IRON_ROW,
   bsplineWeights,
@@ -47,7 +48,8 @@ import {
   getWeaponWarheadSymbol,
 } from "./ulgMaterialCatalog.js";
 
-export const MAX_MPM_PARTICLES = 640;
+export const MAX_MPM_PARTICLES = 1600;
+export const MAX_BLAST_PLUMES = 14;
 export const MAX_SHOCK_FRONTS = 24;
 const SIGMA_SB = 5.670374419e-8;
 const MPM_GRID_N = 10; // 10x10x10 active-zone local Eulerian grid (1000 cells, dormant-zero when idle!)
@@ -127,7 +129,9 @@ export function solveUlgExplosionMechanics({
   const isDirtAdd = weapon.behavior === "dirt-add" || Number(weapon.craterDepthBaseM) < 0;
 
   const tgtHug = deriveMaterialHugoniot(tgtMat);
-  const yieldJ = Math.max(1e6, (Number(weapon.yieldEnergyMJ) || 10) * 1e6);
+  // Heat of the charge's own reaction. Lasers carry no charge.
+  const reaction = detonateCharge(weapon.id);
+  const yieldJ = reaction?.energyJ ?? Math.max(1e6, (Number(weapon.yieldEnergyMJ) || 1) * 1e6);
   const warheadMassKg = Math.max(5, Number(weapon.warheadMassKg) || 35);
 
   // Combine kinetic + explosive/nuclear specific energy drive into effective Rankine-Hugoniot shock speed
@@ -220,6 +224,8 @@ export function solveUlgExplosionMechanics({
 
   return {
     isDirtAdd,
+    energyJ: yieldJ,
+    reaction,
     shockPressurePa: peakOverpressurePa,
     shockPressureGPa: peakOverpressurePa * 1e-9,
     hugoniotShockGPa: shock.peakShockGPa,
@@ -229,7 +235,7 @@ export function solveUlgExplosionMechanics({
     soundSpeedMS,
     shockVelocityMS: shock.shockVelocityMS,
     particleVelocityMS: shock.particleVelocityMS,
-    ejectaSpeedMS: clamp(6.0 + Math.sqrt(Math.max(1, weapon.yieldEnergyMJ)) * 1.45, 6.5, 22.0),
+    ejectaSpeedMS: clamp(6.0 + Math.sqrt(Math.max(1, yieldJ * 1e-6)) * 1.45, 6.5, 22.0),
     radiusM,
     depthM,
     rimM,
@@ -276,43 +282,6 @@ export function solveUlgLaserAblation({
 }
 
 /**
- * Evaluate ULG structural yield & Mie-Grüneisen spall fracture for a building under blast shock.
- */
-export function evaluateUlgBuildingFracture({
-  distanceM,
-  blastRadiusM,
-  explosion,
-  weaponSpec,
-  buildingMaterial,
-} = {}) {
-  const floorDmgBase = Number(weaponSpec?.buildingDamage) || 0;
-  if (floorDmgBase <= 0 || distanceM > blastRadiusM) {
-    return { fracturedFloors: 0, localPressureGPa: 0, yieldRatio: 0 };
-  }
-  const mat = buildingMaterial || DEFAULT_IRON_ROW;
-  const hug = deriveMaterialHugoniot(mat);
-  const falloff = clamp(1.0 - distanceM / Math.max(0.5, blastRadiusM), 0.2, 1.0);
-  const localPressurePa = (explosion?.shockPressurePa || 5e9) * Math.pow(falloff, 1.85);
-  const structuralResistancePa = Math.max(
-    1.5e7,
-    Math.sqrt((Number(mat.yieldSigma) || 1e8) * Math.max(1e7, hug.spallLimitPa)),
-  );
-  // Real ULG material factor: concrete/ice/brick fracture faster than stainless steel/titanium!
-  const yieldRatio = localPressurePa / structuralResistancePa;
-  const materialFragility = clamp(Math.pow(1.4e8 / structuralResistancePa, 0.24), 0.65, 1.55);
-  const fracturedFloors =
-    yieldRatio > 0.35
-      ? Math.max(1, Math.round(floorDmgBase * falloff * materialFragility))
-      : 0;
-
-  return {
-    fracturedFloors,
-    localPressureGPa: localPressurePa * 1e-9,
-    yieldRatio,
-  };
-}
-
-/**
  * Evaluate ULG tank shockwave damage & momentum-transfer knockback against ULGMB01 armor (`B4C`).
  */
 export function evaluateUlgTankShockImpulse({
@@ -344,6 +313,37 @@ export function evaluateUlgTankShockImpulse({
 }
 
 /**
+ * Advance a hot gas plume. Its ideal-gas density at ambient pressure sets the
+ * lift, entrained air widens it, and radiation plus mixing cool it. Without an
+ * atmosphere there is nothing to float in, so the gas only spreads and thins.
+ */
+export function stepUlgBlastPlume(plume, dt, { gravityMS2 = 12, ambientTempK = 295, hasAtmosphere = true } = {}) {
+  plume.ageS += dt;
+  const buoyancy = hasAtmosphere ? gravityMS2 * (1 - ambientTempK / Math.max(ambientTempK, plume.tempK)) : 0;
+  const drag = (0.32 * plume.riseMS * Math.abs(plume.riseMS)) / Math.max(0.5, plume.radiusM);
+  plume.riseMS += (buoyancy * 0.72 - (hasAtmosphere ? drag : 0)) * dt;
+  plume.riseM += plume.riseMS * dt;
+  const open = 1 - Math.exp((-dt * 9) / Math.sqrt(plume.fullRadiusM));
+  plume.radiusM += (plume.fullRadiusM - plume.radiusM) * open;
+  plume.fullRadiusM += (hasAtmosphere ? 0.16 * Math.abs(plume.riseMS) : 1.6) * dt;
+  // Afterburn: leftover fuel needs oxygen, so it dies at once in a vacuum.
+  if (plume.unburned > 0.01 && hasAtmosphere) {
+    const burned = plume.unburned * (1 - Math.exp(-2.6 * dt));
+    plume.unburned -= burned;
+    plume.tempK += burned * 1500;
+  }
+  // Large fireballs hold heat longer because mass grows faster than surface.
+  const kT = plume.tempK / 1000;
+  const ambientKT = ambientTempK / 1000;
+  // Calibrated to measured fireball lifetimes, about 0.45 s times the cube root of
+  // the burned mass in kg. Soot keeps most of the heat inside the ball.
+  const radiated = (SIGMA_SB * 1e12 * 3.2e-3 * (kT ** 4 - ambientKT ** 4)) / plume.sizeM;
+  const mixed = (hasAtmosphere ? 1.9 : 3) * (plume.tempK - ambientTempK) / Math.sqrt(plume.sizeM);
+  plume.tempK = Math.max(ambientTempK, plume.tempK - Math.min((radiated + mixed) * dt, (plume.tempK - ambientTempK) * (1 - Math.exp(-6 * dt))));
+  return plume;
+}
+
+/**
  * Create the Active-Zone ULG 2.0 MLS-MPM Continuum Particle & Shockwave Engine.
  * Uses ULG quadratic B-spline (`bsplineWeights`) P2G -> Grid -> G2P transfer,
  * Mie-Grüneisen / Eshkol pressure, Stefan phase transitions, sf64 coordinates,
@@ -355,6 +355,8 @@ export function createUlgMpmBlastEngine({
 } = {}) {
   const particles = [];
   const shockFronts = [];
+  const plumes = [];
+  let detail = 1;
   let currentAmbientTempK = ambientTempK;
   let totalMpmSteps = 0;
   let totalParticlesSpawned = 0;
@@ -379,6 +381,7 @@ export function createUlgMpmBlastEngine({
   function reset(nextAmbientTempK = currentAmbientTempK) {
     particles.length = 0;
     shockFronts.length = 0;
+    plumes.length = 0;
     currentAmbientTempK = Number(nextAmbientTempK) || 295;
     peakRecordedShockGPa = 0;
     peakRecordedTempK = currentAmbientTempK;
@@ -440,6 +443,29 @@ export function createUlgMpmBlastEngine({
     });
     if (shockFronts.length > MAX_SHOCK_FRONTS) shockFronts.shift();
 
+    const sizeM = Math.max(1.4, (weaponSpec?.blastRadiusM || 5) * (isMega ? 0.62 : 0.5));
+    plumes.push({
+      id: `plume-${shockSeq}`,
+      pos: [origin[0], origin[1], origin[2]],
+      normal: n,
+      isMega,
+      isDust: Boolean(explosion.isDirtAdd),
+      sizeM,
+      radiusM: sizeM * 0.25,
+      fullRadiusM: sizeM,
+      riseM: sizeM * 0.2,
+      riseMS: isMega ? 1.5 : 0.6,
+      tempK: explosion.isDirtAdd
+        ? currentAmbientTempK
+        : clamp(explosion.reaction?.productTempK || explosion.peakTempK || 2400, 1500, 12000),
+      // Chemical charges leave soot and gas that keep burning in air.
+      unburned: explosion.isDirtAdd || isMega ? 0 : 1,
+      ageS: 0,
+      maxAgeS: isMega ? 6.5 : 2.6,
+    });
+    if (plumes.length > MAX_BLAST_PLUMES) plumes.shift();
+    count = Math.round(count * detail);
+
     // 2. Spawn MLS-MPM continuum particles carrying real material density, enthalpy, J & sf64 coords
     const cp = Math.max(100, Number(mat.cp) || 600);
     const baseSpeed = explosion.ejectaSpeedMS || 10.0;
@@ -448,7 +474,8 @@ export function createUlgMpmBlastEngine({
 
     for (let i = 0; i < count; i += 1) {
       const az = rng() * Math.PI * 2;
-      const elev = 0.24 + rng() * 1.15;
+      // Most rock leaves in a cone near 45 degrees. The rest sprays freely.
+      const elev = i % 3 === 0 ? 0.24 + rng() * 1.15 : 0.62 + rng() * 0.42;
       const spd = baseSpeed * (0.35 + rng() * 1.05);
       const cA = Math.cos(az);
       const sA = Math.sin(az);
@@ -512,78 +539,45 @@ export function createUlgMpmBlastEngine({
           ? funkyPalette[i % funkyPalette.length]
           : computeUlgThermalColorHex(initTempK, mat, phase),
         age: 0,
-        maxLife: isPlasmaCore ? 0.65 + rng() * 0.55 : 1.1 + rng() * 1.4,
+        maxLife: isPlasmaCore ? 0.65 + rng() * 0.55 : 1.5 + rng() * 2.2,
         life: 1.0,
         quenched: false,
       });
     }
   }
 
-  /**
-   * Spawn fractured building structural rubble particles (real ULG building material row!)
-   * when blast overpressure exceeds building yield/spall strength.
-   */
-  function spawnBuildingRubble({
-    building,
-    lostFloors,
-    buildingMaterial,
-    explosion,
-    rng,
-  }) {
-    const mat = buildingMaterial || DEFAULT_IRON_ROW;
+  let rubbleSeed = 77;
+  const rubbleRandom = () => ((rubbleSeed = (Math.imul(rubbleSeed, 1664525) + 1013904223) >>> 0) / 4294967296);
+
+  /** Crushed masonry: the cell's own mass and momentum, split into grains. */
+  function spawnRubble({ pos, vel, massKg, spreadM, material, tempK = 0 }) {
+    const mat = material || DEFAULT_IRON_ROW;
     const hug = deriveMaterialHugoniot(mat);
     const cp = Math.max(100, Number(mat.cp) || 800);
-    const n = normalize3(building.normal || building.dir || [0, 1, 0]);
-    const ref = Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
-    const t1 = normalize3(cross3(n, ref));
-    const t2 = normalize3(cross3(n, t1));
-    const count = clamp(lostFloors * 7, 6, 28);
-    const topH = (building.intactFloors + lostFloors * 0.5) * (building.floorHeight || 1.4);
-    const centerPos = [
-      building.dir[0] * building.baseRadius + n[0] * topH,
-      building.dir[1] * building.baseRadius + n[1] * topH,
-      building.dir[2] * building.baseRadius + n[2] * topH,
-    ];
-
+    const count = Math.round(8 * detail);
     for (let i = 0; i < count; i += 1) {
-      const az = rng() * Math.PI * 2;
-      const spreadR = (0.3 + rng() * 0.7) * Math.max(building.width, building.depth) * 0.5;
-      const px = centerPos[0] + (t1[0] * Math.cos(az) + t2[0] * Math.sin(az)) * spreadR;
-      const py = centerPos[1] + (t1[1] * Math.cos(az) + t2[1] * Math.sin(az)) * spreadR;
-      const pz = centerPos[2] + (t1[2] * Math.cos(az) + t2[2] * Math.sin(az)) * spreadR;
-
-      const outSpd = 3.2 + rng() * 7.5;
-      const upSpd = 2.0 + rng() * 6.0;
-      const vx = (t1[0] * Math.cos(az) + t2[0] * Math.sin(az)) * outSpd + n[0] * upSpd;
-      const vy = (t1[1] * Math.cos(az) + t2[1] * Math.sin(az)) * outSpd + n[1] * upSpd;
-      const vz = (t1[2] * Math.cos(az) + t2[2] * Math.sin(az)) * outSpd + n[2] * upSpd;
-
-      const isHotShard = i % 3 === 0 && (explosion?.peakTempK || 0) > 1200;
-      const tempK = isHotShard
-        ? clamp((explosion?.peakTempK || 1600) * (0.55 + rng() * 0.35), 950, 3200)
-        : currentAmbientTempK + 180 + rng() * 320;
-      const enthalpy = tempK >= mat.tMelt ? cp * tempK + (mat.dhFus || 0) : cp * tempK;
-      const phase =
-        stefanMeltFraction(enthalpy, mat) > 0.35 ? ULG_PHASE_CODES.LIQUID : ULG_PHASE_CODES.SOLID;
-      const radius = 0.28 + rng() * 0.32;
+      const p = pos.map((v) => v + (rubbleRandom() - 0.5) * 2 * spreadM);
+      const kelvin = Math.max(currentAmbientTempK, i % 3 === 0 ? tempK * (0.6 + rubbleRandom() * 0.4) : tempK * 0.2);
+      const enthalpy = kelvin >= mat.tMelt ? cp * kelvin + (mat.dhFus || 0) : cp * kelvin;
+      const phase = stefanMeltFraction(enthalpy, mat) > 0.35 ? ULG_PHASE_CODES.LIQUID : ULG_PHASE_CODES.SOLID;
       pushParticle({
-        pos: [px, py, pz],
-        posDs: [splitF64ToDs(px), splitF64ToDs(py), splitF64ToDs(pz)],
-        vel: [vx, vy, vz],
-        mass: Math.max(2.0, (mat.rho0 || 2800) * 0.004),
+        pos: p,
+        posDs: p.map(splitF64ToDs),
+        vel: vel.map((v) => v * (0.7 + rubbleRandom() * 0.5) + (rubbleRandom() - 0.5) * 3.5),
+        mass: massKg / count,
         rho: mat.rho0 || 2800,
         J: 0.98,
         pressurePa: 101325,
         enthalpy,
-        tempK,
+        tempK: kelvin,
         phase,
-        radius,
+        radius: 0.13 + rubbleRandom() * 0.2,
         matRow: mat,
         hugoniot: hug,
         matId: 2,
-        colorHex: computeUlgThermalColorHex(tempK, mat, phase),
+        colorHex: computeUlgThermalColorHex(kelvin, mat, phase),
         age: 0,
-        maxLife: 1.5 + rng() * 1.5,
+        maxLife: 2.4 + rubbleRandom() * 2.4,
         life: 1.0,
         quenched: false,
       });
@@ -594,7 +588,7 @@ export function createUlgMpmBlastEngine({
    * Advance the active-zone ULG 2.0 MLS-MPM continuum solver + Helmholtz shock fronts!
    * Strictly dormant-zero when `particles.length === 0 && shockFronts.length === 0`.
    */
-  function step(dt, { sampleGroundRadius, seaRadius = null, isLavaSea = false, windVec = [0, 0, 0], gravityGM = 4800 } = {}) {
+  function step(dt, { sampleGroundRadius, seaRadius = null, isLavaSea = false, windVec = [0, 0, 0], gravityGM = 4800, hasAtmosphere = true } = {}) {
     // 1. Advance Helmholtz EOS shockwave fronts
     for (let i = shockFronts.length - 1; i >= 0; i -= 1) {
       const sf = shockFronts[i];
@@ -611,6 +605,16 @@ export function createUlgMpmBlastEngine({
       if (!sf.isDirtAdd) {
         sf.colorHex = computeUlgThermalColorHex(Math.max(1050, sf.tempK), null, ULG_PHASE_CODES.PLASMA);
       }
+    }
+
+    const plumeEnv = {
+      gravityMS2: gravityGM / (planetRadiusM * planetRadiusM),
+      ambientTempK: currentAmbientTempK,
+      hasAtmosphere,
+    };
+    for (let i = plumes.length - 1; i >= 0; i -= 1) {
+      stepUlgBlastPlume(plumes[i], dt, plumeEnv);
+      if (plumes[i].ageS >= plumes[i].maxAgeS) plumes.splice(i, 1);
     }
 
     if (particles.length === 0) return;
@@ -834,10 +838,14 @@ export function createUlgMpmBlastEngine({
   return {
     getParticles: () => particles,
     getShockFronts: () => shockFronts,
+    getPlumes: () => plumes,
+    setDetail: (scale) => {
+      detail = clamp(Number(scale) || 1, 0.5, 4);
+    },
     setAmbientTempK,
     reset,
     spawnExplosionCloud,
-    spawnBuildingRubble,
+    spawnRubble,
     step,
     getStats: () => ({
       activeParticles: particles.length,

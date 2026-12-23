@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { blastPressureAt, structuralStrengths } from "../../../src/engine/ulgStructures.js";
 import { describe, it, expect } from "vitest";
 import { ULG_PHASE_CODES, getInternalViewSnapshots } from "@ulg-view/renderContract.js";
 import {
@@ -10,7 +11,6 @@ import {
 import {
   computeUlgThermalColorHex,
   createUlgMpmBlastEngine,
-  evaluateUlgBuildingFracture,
   evaluateUlgTankShockImpulse,
   solveUlgExplosionMechanics,
   solveUlgLaserAblation,
@@ -111,24 +111,14 @@ describe("ULG 2.0 First-Principles MLS-MPM, Hugoniot, Helmholtz, Optical & Planc
       ambientTempK: 300,
     });
 
-    const iceFracture = evaluateUlgBuildingFracture({
-      distanceM: 2.0,
-      blastRadiusM: WEAPON_CATALOG["baby-nuke"].blastRadiusM,
-      explosion,
-      weaponSpec: WEAPON_CATALOG["baby-nuke"],
-      buildingMaterial: ice.buildingMaterial, // H2O
-    });
-    const steelFracture = evaluateUlgBuildingFracture({
-      distanceM: 2.0,
-      blastRadiusM: WEAPON_CATALOG["baby-nuke"].blastRadiusM,
-      explosion,
-      weaponSpec: WEAPON_CATALOG["baby-nuke"],
-      buildingMaterial: foundry.buildingMaterial, // Fe70Cr19Ni11
-    });
-
-    expect(iceFracture.yieldRatio).toBeGreaterThan(steelFracture.yieldRatio);
-    expect(iceFracture.fracturedFloors).toBeGreaterThanOrEqual(steelFracture.fracturedFloors);
-    expect(steelFracture.fracturedFloors).toBeGreaterThanOrEqual(1);
+    // Bond strength comes from each material's own yield and spall limit.
+    const iceStrength = structuralStrengths(ice.buildingMaterial);
+    const steelStrength = structuralStrengths(foundry.buildingMaterial);
+    const atWall = blastPressureAt(explosion, 2.0);
+    expect(atWall / iceStrength.dynamicPa).toBeGreaterThan(1);
+    expect(atWall / iceStrength.dynamicPa).toBeGreaterThan(atWall / steelStrength.dynamicPa);
+    // Steel still fails right next to the charge.
+    expect(blastPressureAt(explosion, 0.5)).toBeGreaterThan(steelStrength.dynamicPa);
 
     const tankHit = evaluateUlgTankShockImpulse({
       distanceM: 2.5,

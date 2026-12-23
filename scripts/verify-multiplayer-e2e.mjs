@@ -413,6 +413,24 @@ async function run() {
     await spherePage.close();
     await phoneContext.close();
 
+    // 2e. Reloading must bring back one player, and nothing may cover the HUD.
+    await page2.reload({ waitUntil: "domcontentloaded" });
+    await waitForCondition(
+      () => page2.evaluate(() => {
+        const s = window.__goBallisticDebug?.getSnapshot?.();
+        return s?.connected && s.fromUlgmb01 && s.remotePeerCount === 1 ? s : null;
+      }).catch(() => null),
+      20_000,
+      "Tab 2 back in the room after a reload",
+    );
+    await waitForCondition(
+      () => page1.evaluate(() => window.__goBallisticDebug.getSnapshot().totalPlayers === 2),
+      12_000,
+      "Tab 1 to drop the player's old session",
+    );
+    const topElement = await page1.evaluate(() => document.elementFromPoint(60, 20)?.closest(".hud-top-left") ? "hud" : document.elementFromPoint(60, 20)?.outerHTML.slice(0, 120));
+    if (topElement !== "hud") throw new Error(`Something covers the top of the HUD: ${topElement}`);
+
     // 3. Buy a Baby Nuke in economy, activate Energy Shield, and fire into Neo-Metropolis!
     const boughtAndFired = await page1.evaluate(() => {
       const bought = window.__goBallisticDebug.buyWeapon("baby-nuke");
