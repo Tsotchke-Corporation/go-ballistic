@@ -238,12 +238,14 @@ export function createObliterateArena({
   const width = Math.max(320, container.clientWidth || window.innerWidth || 800);
   const height = Math.max(240, container.clientHeight || window.innerHeight || 600);
 
+  const SPHERE_CAMERA_DIST = 64;
+
   const camera = new THREE.PerspectiveCamera(60, width / height, 0.2, 600);
   if (topology === "terrain") {
     camera.position.set(0, 38, 62);
     camera.lookAt(0, 4, 0);
   } else {
-    camera.position.set(0, 12, 52);
+    camera.position.set(0, 14, SPHERE_CAMERA_DIST);
     camera.lookAt(0, 0, 0);
   }
 
@@ -296,8 +298,8 @@ export function createObliterateArena({
     controls = new TrackballControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.noPan = true;
-    controls.minDistance = 26;
-    controls.maxDistance = 95;
+    controls.minDistance = 30;
+    controls.maxDistance = 120;
     controls.rotateSpeed = 1.65;
   }
 
@@ -328,11 +330,14 @@ export function createObliterateArena({
   });
   scene.add(new THREE.Points(starGeo, starMat));
 
-  // Rich Three-Point + Hemisphere + Dynamic Blast Flash Lighting
+  // Rich Three-Point + Ambient + Hemisphere + Dynamic Blast Flash Lighting
+  const ambientLight = new THREE.AmbientLight(0x9ab4dc, 0.45);
+  scene.add(ambientLight);
+
   const hemiLight = new THREE.HemisphereLight(
     preset0.atmosphereHex || 0x8ec5ff,
-    preset0.baseColorHex || 0x1e293b,
-    0.95,
+    preset0.baseColorHex || 0x263244,
+    1.15,
   );
   scene.add(hemiLight);
 
@@ -426,8 +431,26 @@ export function createObliterateArena({
     worldMesh.castShadow = true;
     scene.add(worldMesh);
 
+    // Concentric spherical ocean / molten-slag sea shell wrapping 360° around the tiny planet!
+    if (Number.isFinite(preset0.seaRadius)) {
+      const isLavaSea = Boolean(preset0.isLavaSea) || preset0.biome === "foundry" || preset0.biome === "volcanic";
+      const seaGeo = new THREE.SphereGeometry(preset0.seaRadius, 48, 36);
+      const seaMat = new THREE.MeshStandardMaterial({
+        color: preset0.seaColorHex || 0x0c3c66,
+        emissive: preset0.seaEmissiveHex || 0x072442,
+        emissiveIntensity: isLavaSea ? 1.45 : 0.45,
+        roughness: isLavaSea ? 0.34 : 0.16,
+        metalness: isLavaSea ? 0.18 : 0.62,
+        transparent: !isLavaSea,
+        opacity: isLavaSea ? 1.0 : 0.84,
+      });
+      seaMesh = new THREE.Mesh(seaGeo, seaMat);
+      seaMesh.receiveShadow = true;
+      scene.add(seaMesh);
+    }
+
     atmoMesh = createFresnelAtmosphereMesh(
-      PLANET_RADIUS_M * 1.12,
+      PLANET_RADIUS_M * 1.2,
       preset0.atmosphereHex || 0x38bdf8,
     );
     scene.add(atmoMesh);
@@ -785,14 +808,24 @@ export function createObliterateArena({
         colAttr.setXYZ(i, tmpColor.r, tmpColor.g, tmpColor.b);
       }
     } else {
+      const deepCol = baseCol.clone().multiplyScalar(0.55);
+      const seaR = Number.isFinite(curPreset.seaRadius) ? curPreset.seaRadius : PLANET_RADIUS_M - 1.5;
       for (let i = 0; i < vCount; i += 1) {
         const nx = sphereUnitNormals[i * 3 + 0];
         const ny = sphereUnitNormals[i * 3 + 1];
         const nz = sphereUnitNormals[i * 3 + 2];
         const sample = physics.sampleSurfaceAtDirection([nx, ny, nz]);
-        posAttr.setXYZ(i, nx * sample.radius, ny * sample.radius, nz * sample.radius);
+        const r = sample.groundRadius ?? sample.radius;
+        posAttr.setXYZ(i, nx * r, ny * r, nz * r);
 
         tmpColor.copy(baseCol);
+        if (r < seaR) {
+          tmpColor.lerp(deepCol, clamp((seaR - r) / 1.4, 0, 0.72));
+        } else if (curPreset.biome === "alpine" && r > PLANET_RADIUS_M + 1.1) {
+          tmpColor.lerp(snowCol, clamp((r - (PLANET_RADIUS_M + 1.1)) / 1.35, 0, 0.94));
+        } else if (r > PLANET_RADIUS_M + 0.35) {
+          tmpColor.lerp(rimCol, clamp((r - (PLANET_RADIUS_M + 0.35)) / 1.6, 0, 0.65));
+        }
         if (sample.heightDelta > 0.08) {
           tmpColor.lerp(rimCol, clamp(sample.heightDelta * 0.75, 0, 0.7));
         }
@@ -860,7 +893,7 @@ export function createObliterateArena({
       camera.position.set(localPos.x * 1.45 + 16, localPos.y + 24, localPos.z * 1.45 + 24);
       camera.lookAt(localPos);
     } else {
-      camera.position.copy(localPos.clone().normalize().multiplyScalar(52));
+      camera.position.copy(localPos.clone().normalize().multiplyScalar(SPHERE_CAMERA_DIST));
       camera.lookAt(0, 0, 0);
     }
   }
@@ -1128,9 +1161,17 @@ export function createObliterateArena({
           localFallStartY = localPos.y;
         }
       } else {
-        const pushed = localPos.clone().add(kVec);
-        const proj = physics.projectToSurface([pushed.x, pushed.y, pushed.z], TANK_RADIUS_M);
-        localPos.set(proj.position[0], proj.position[1], proj.position[2]);
+        const upDir = localPos.clone().normalize();
+        const radialPush = kVec.dot(upDir);
+        const tangentPush = kVec.clone().sub(upDir.clone().multiplyScalar(radialPush));
+        const nextDir = localPos.clone().add(tangentPush).normalize();
+        const curR = localPos.length();
+        localPos.copy(nextDir.multiplyScalar(curR));
+        if (radialPush > 0.25) {
+          localFallVelY = Math.max(localFallVelY, Math.min(11, radialPush * 2.2));
+          localAirborne = true;
+          localFallStartY = curR;
+        }
       }
       localVisual.group.position.copy(localPos);
     }
@@ -1614,7 +1655,22 @@ export function createObliterateArena({
           continue;
         }
       } else {
-        bot.position = projected.position;
+        const curR = Math.hypot(bot.position[0], bot.position[1], bot.position[2]);
+        const targetR = Math.hypot(projected.position[0], projected.position[1], projected.position[2]);
+        if (curR > targetR + 0.18) {
+          const nextR = Math.max(targetR, curR - 11 * dt);
+          const dir = [bot.position[0] / (curR || 1), bot.position[1] / (curR || 1), bot.position[2] / (curR || 1)];
+          bot.position = [dir[0] * nextR, dir[1] * nextR, dir[2] * nextR];
+          bot.visual.setParachuteVisible(true);
+        } else {
+          bot.position = projected.position;
+          bot.visual.setParachuteVisible(false);
+        }
+        const seaR = physics.getPreset().seaRadius;
+        if (Number.isFinite(seaR) && targetR - TANK_RADIUS_M < seaR - 0.38) {
+          damageBot(bot.id, 999, bot.id, "sea");
+          continue;
+        }
       }
       bot.visual.group.position.set(bot.position[0], bot.position[1], bot.position[2]);
       orientMeshOnWorld(bot.visual.group, bot.visual.group.position, topology, null, bot.movePhase * 0.25);
@@ -1690,12 +1746,25 @@ export function createObliterateArena({
           localYaw = Math.atan2(move.x, move.z);
         }
       } else {
-        const next = localPos.clone().add(move);
-        const proj = physics.projectToSurface([next.x, next.y, next.z], TANK_RADIUS_M);
-        localPos.set(proj.position[0], proj.position[1], proj.position[2]);
-        const camDist = clamp(camera.position.length(), 32, 75);
-        camera.position.lerp(localPos.clone().normalize().multiplyScalar(camDist), clamp(dt * 3.8, 0.04, 0.22));
-        camera.lookAt(0, 0, 0);
+        const curR = localPos.length();
+        const nextDir = localPos.clone().add(move).normalize();
+        const nextSurf = physics.sampleSurfaceAtDirection([nextDir.x, nextDir.y, nextDir.z], {
+          includeBuildings: true,
+        });
+        const seaR = physics.getPreset().seaRadius;
+        const stepUp = nextSurf.radius + TANK_RADIUS_M - curR;
+        const hitsDeepSea = Number.isFinite(seaR) && nextSurf.radius < seaR - 0.15;
+        // Prevent climbing straight up vertical skyscraper facades or driving straight into oceans
+        if (stepUp <= 2.4 && !hitsDeepSea) {
+          const targetR = Math.max(curR, nextSurf.radius + TANK_RADIUS_M);
+          localPos.copy(nextDir.multiplyScalar(localAirborne ? curR : Math.min(curR + 2.4, targetR)));
+          const camDist = clamp(camera.position.length(), 36, 95);
+          camera.position.lerp(
+            localPos.clone().normalize().multiplyScalar(camDist),
+            clamp(dt * 3.8, 0.04, 0.22),
+          );
+          camera.lookAt(0, 0, 0);
+        }
       }
     }
 
@@ -1756,8 +1825,66 @@ export function createObliterateArena({
         });
       }
     } else {
-      const proj = physics.projectToSurface([localPos.x, localPos.y, localPos.z], TANK_RADIUS_M);
-      localPos.set(proj.position[0], proj.position[1], proj.position[2]);
+      // Radial falling + automatic parachute deployment + spherical ocean/lava hazard!
+      const upDir = localPos.clone().normalize();
+      const surf = physics.sampleSurfaceAtDirection([upDir.x, upDir.y, upDir.z], {
+        includeBuildings: true,
+      });
+      const groundTargetR = surf.radius + TANK_RADIUS_M;
+      let curR = localPos.length();
+      if (curR > groundTargetR + 0.18 || localFallVelY > 0) {
+        if (!localAirborne) {
+          localAirborne = true;
+          localFallStartY = curR;
+        }
+        const fallDrop = localFallStartY - curR;
+        const hasChute = st.getAccessoryCount("parachute") > 0;
+        const deployChute = fallDrop > 2.2 && localFallVelY < -2.0 && hasChute;
+        if (deployChute && !st.parachuteOpen) {
+          st.setParachuteOpen(true);
+          localVisual.setParachuteVisible(true);
+        }
+        const g = physics.getSurfaceGravity();
+        localFallVelY -= g * dt;
+        if (st.parachuteOpen) {
+          localFallVelY = Math.max(localFallVelY, -3.4);
+        }
+        curR += localFallVelY * dt;
+        if (curR <= groundTargetR) {
+          const impactSpeed = Math.abs(localFallVelY);
+          curR = groundTargetR;
+          localFallVelY = 0;
+          localAirborne = false;
+          if (st.parachuteOpen) {
+            st.consumeParachute();
+            st.setParachuteOpen(false);
+            localVisual.setParachuteVisible(false);
+          } else if (impactSpeed > 10.5) {
+            const fallDmg = Math.round((impactSpeed - 9.5) * 4.5);
+            applyLocalDamage({
+              damage: fallDmg,
+              attackerId: multiplayer.selfId,
+              weaponId: "fall",
+              suicide: true,
+              bypassShield: true,
+            });
+          }
+        }
+      } else {
+        curR = groundTargetR;
+      }
+      localPos.copy(upDir.multiplyScalar(curR));
+
+      const seaR = physics.getPreset().seaRadius;
+      if (Number.isFinite(seaR) && curR - TANK_RADIUS_M < seaR - 0.38) {
+        applyLocalDamage({
+          damage: 999,
+          attackerId: multiplayer.selfId,
+          weaponId: "sea",
+          suicide: true,
+          bypassShield: true,
+        });
+      }
     }
 
     localVisual.group.position.copy(localPos);
@@ -1930,9 +2057,14 @@ export function createObliterateArena({
       pAttr.needsUpdate = true;
     }
 
-    // 7. Gentle ocean wave bob & blast flash decay
+    // 7. Gentle ocean wave bob / spherical sea pulse & blast flash decay
     if (seaMesh) {
-      seaMesh.position.y = (physics.getPreset().seaLevelY ?? -4.2) + Math.sin(timeSec * 1.4) * 0.16;
+      if (topology === "terrain") {
+        seaMesh.position.y = (physics.getPreset().seaLevelY ?? -4.2) + Math.sin(timeSec * 1.4) * 0.16;
+      } else {
+        const pulse = 1 + Math.sin(timeSec * 1.35) * 0.0025;
+        seaMesh.scale.setScalar(pulse);
+      }
     }
     if (blastFlashLight.intensity > 0.05) {
       blastFlashLight.intensity *= Math.exp(-7.5 * dt);
@@ -2106,12 +2238,19 @@ export function createObliterateArena({
 
       syncDynamicCombatVisuals(dt, timeSec);
 
-      // Action Follow-Cam on terrain worlds when a projectile is soaring!
+      // Action Follow-Cam when a projectile is soaring!
       const projs = physics.getProjectiles();
-      if (topology === "terrain" && followCamEnabled && projs.length > 0) {
+      if (followCamEnabled && projs.length > 0) {
         const lead = projs[0];
-        tmpVec.set(lead.pos[0], Math.max(2, lead.pos[1]), lead.pos[2]);
-        controls.target.lerp(tmpVec, clamp(dt * 3.5, 0.04, 0.16));
+        if (topology === "terrain") {
+          tmpVec.set(lead.pos[0], Math.max(2, lead.pos[1]), lead.pos[2]);
+          controls.target.lerp(tmpVec, clamp(dt * 3.5, 0.04, 0.16));
+        } else {
+          const camDist = clamp(camera.position.length(), 44, 96);
+          tmpVec.set(lead.pos[0], lead.pos[1], lead.pos[2]).normalize().multiplyScalar(camDist);
+          camera.position.lerp(tmpVec, clamp(dt * 2.2, 0.02, 0.1));
+          camera.lookAt(0, 0, 0);
+        }
       }
 
       // Apply micro impact camera shake
@@ -2193,8 +2332,8 @@ export function createObliterateArena({
     try {
       materialProfile = await resolvePlanetMaterialProfile(initialPlanetId);
       if (disposed) return;
-      worldMat.metalness = clamp(Number(materialProfile.material.metallic) * 0.65, 0.06, 0.85);
-      worldMat.roughness = clamp(Number(materialProfile.material.roughness), 0.22, 0.92);
+      worldMat.metalness = clamp(Number(materialProfile.material.metallic) * 0.36, 0.06, 0.4);
+      worldMat.roughness = clamp(Number(materialProfile.material.roughness), 0.28, 0.9);
       physics.reset({
         planetId: materialProfile.preset.id,
         materialProfile,
@@ -2364,7 +2503,7 @@ export function createObliterateArena({
       if (topology === "terrain") {
         controls.target.copy(localPos);
       } else {
-        camera.position.copy(localPos.clone().normalize().multiplyScalar(52));
+        camera.position.copy(localPos.clone().normalize().multiplyScalar(SPHERE_CAMERA_DIST));
         camera.lookAt(0, 0, 0);
       }
     },

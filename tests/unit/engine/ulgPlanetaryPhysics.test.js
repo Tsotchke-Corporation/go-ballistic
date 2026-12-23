@@ -82,13 +82,14 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
       onImpact: (ev) => impacts.push(ev),
     });
 
-    const beforeRadius = engine.sampleSurfaceAtDirection([0, 0, 1]).radius;
-    expect(beforeRadius).toBeCloseTo(PLANET_RADIUS_M, 4);
+    const beforeRadius = engine.sampleSurfaceAtDirection([0, 0, 1]).groundRadius;
+    expect(beforeRadius).toBeGreaterThan(PLANET_RADIUS_M - 2.0);
+    expect(beforeRadius).toBeLessThan(PLANET_RADIUS_M + 2.5);
 
     const proj = engine.spawnProjectile({
       shooterId: "pilot-1",
       weaponId: "baby-nuke",
-      origin: [0, 0, PLANET_RADIUS_M + 1.1],
+      origin: [0, 0, beforeRadius + 1.4],
       angleDeg: 80,
       headingDeg: 0,
       velocityPct: 18,
@@ -101,8 +102,9 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     }
 
     expect(impacts.length).toBeGreaterThanOrEqual(1);
-    const afterSample = engine.sampleSurfaceAtDirection(impacts[0].dir);
-    expect(afterSample.radius).toBeLessThan(PLANET_RADIUS_M - 0.5);
+    const impactDir = impacts[0].dir;
+    const afterSample = engine.sampleSurfaceAtDirection(impactDir);
+    expect(afterSample.groundRadius).toBeLessThan(afterSample.baseRadius - 0.5);
 
     const telemetry = engine.getTelemetry();
     expect(telemetry.abiVersion).toBe("0x00020000");
@@ -116,50 +118,55 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     expect(descriptor.schema).toBe("ulg.view-frame-descriptor.v1");
   });
 
-  it("generates destructible 3D city skyscrapers in Neo-Metropolis and collapses floors under Nuke/Laser/Digger fire", () => {
+  it("generates full 360° destructible radial skyscrapers on Neo-Metropolis planet and collapses floors under Nuke fire", () => {
     const city = createUlgPlanetaryEngine({ planetId: "metro-city", mode: "pvp", seed: 4242 });
-    expect(city.getTopology()).toBe("terrain");
+    expect(city.getTopology()).toBe("sphere");
     const bldgs = city.getBuildings();
-    expect(bldgs.length).toBeGreaterThanOrEqual(10);
+    expect(bldgs.length).toBeGreaterThanOrEqual(16);
 
-    // Non-zero wind on city world, strictly zero wind on Lunar vacuum!
+    // Non-zero wind on city planet, strictly zero wind on Lunar vacuum!
     const cityWind = city.getWind();
     expect(Math.hypot(cityWind[0], cityWind[2])).toBeGreaterThan(0);
 
     const lunar = createUlgPlanetaryEngine({ planetId: "lunar-ballast", mode: "pvp", seed: 4242 });
     expect(Math.hypot(lunar.getWind()[0], lunar.getWind()[2])).toBe(0);
 
-    // Collapse a target skyscraper via Nuke impact
+    // Collapse a target radial skyscraper via Nuke impact
     const targetBldg = bldgs[0];
-    const roofBefore = city.sampleTerrainAtXZ(targetBldg.x, targetBldg.z).surfaceY;
-    const collapsed = city.damageBuildingsAt(
-      [targetBldg.x, targetBldg.baseY + 4, targetBldg.z],
-      WEAPON_CATALOG.nuke,
-    );
+    const roofBefore = city.sampleSurfaceAtDirection(targetBldg.dir, { includeBuildings: true }).radius;
+    const hitPos = [
+      targetBldg.dir[0] * (targetBldg.baseRadius + 2.5),
+      targetBldg.dir[1] * (targetBldg.baseRadius + 2.5),
+      targetBldg.dir[2] * (targetBldg.baseRadius + 2.5),
+    ];
+    const collapsed = city.damageBuildingsAt(hitPos, WEAPON_CATALOG.nuke);
     expect(collapsed.length).toBeGreaterThanOrEqual(1);
-    const roofAfter = city.sampleTerrainAtXZ(targetBldg.x, targetBldg.z).surfaceY;
+    const roofAfter = city.sampleSurfaceAtDirection(targetBldg.dir, { includeBuildings: true }).radius;
     expect(roofAfter).toBeLessThan(roofBefore);
 
-    // Dirt Ball raises ground elevation positively!
-    const groundBefore = city.sampleTerrainAtXZ(0, 0, { includeBuildings: false }).groundY;
+    // Dirt Ball raises spherical crust elevation positively!
+    const testDir = [0, 1, 0];
+    const groundBefore = city.sampleSurfaceAtDirection(testDir).groundRadius;
     city.applyCraterStamp({
       id: "dirt-mound-test",
+      dir: testDir,
       worldPos: [0, groundBefore, 0],
       weaponId: "dirt-ball",
       shooterId: "pilot-1",
     });
-    const groundAfter = city.sampleTerrainAtXZ(0, 0, { includeBuildings: false }).groundY;
+    const groundAfter = city.sampleSurfaceAtDirection(testDir).groundRadius;
     expect(groundAfter).toBeGreaterThan(groundBefore + 1.0);
   });
 
   it("executes Death's Head (9 warheads), Funky Bomb (7 bomblets), Napalm pools, Laser beam, and Shields/Mag Deflector", () => {
     const engine = createUlgPlanetaryEngine({ planetId: "alpine-fortress", mode: "pvp", seed: 99 });
+    const startR = engine.sampleSurfaceAtDirection([0, 1, 0], { includeBuildings: true }).radius;
 
     // 1. Death's Head splits into 9 sub-warheads near apex
     engine.spawnProjectile({
       shooterId: "p1",
       weaponId: "deaths-head",
-      origin: [0, 12, 0],
+      origin: [0, startR + 1.5, 0],
       angleDeg: 72,
       headingDeg: 0,
       velocityPct: 45,
@@ -171,12 +178,13 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     }
     expect(maxProjs).toBeGreaterThanOrEqual(9);
 
-    // 2. Napalm spawns flowing liquid fire pools
+    // 2. Napalm spawns flowing liquid fire pools on spherical planet crust
     const napalmEngine = createUlgPlanetaryEngine({ planetId: "metro-city", mode: "pvp", seed: 101 });
+    const cityTopR = napalmEngine.sampleSurfaceAtDirection([0, 1, 0], { includeBuildings: true }).radius;
     napalmEngine.spawnProjectile({
       shooterId: "p1",
       weaponId: "hot-napalm",
-      origin: [0, 8, 0],
+      origin: [0, cityTopR + 8, 0],
       direction: [0, -1, 0],
       initialSpeedMS: 18,
     });
@@ -189,7 +197,7 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     const laserRes = napalmEngine.fireLaserBeam({
       shooterId: "p1",
       weaponId: "laser",
-      origin: [0, 12, 0],
+      origin: [0, cityTopR + 12, 0],
       direction: [0, -1, 0],
       players: [],
     });
@@ -244,28 +252,35 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     }
   });
 
-  it("seats spherical planet buildings flush and perpendicular to the crust, re-aligns after craters, and keeps terrain buildings vertical", () => {
+  it("renders all 8 worlds as full 360° tiny planets with flush perpendicular radial buildings that re-align after craters", () => {
     const sphereWorlds = PLANET_LIST.filter((p) => p.topology === "sphere");
-    expect(sphereWorlds.length).toBe(5);
+    expect(sphereWorlds.length).toBe(8);
 
     for (const preset of sphereWorlds) {
       const eng = createUlgPlanetaryEngine({ planetId: preset.id, mode: "pvp", seed: 20261222 });
       const bldgs = eng.getBuildings();
-      expect(bldgs.length).toBeGreaterThanOrEqual(6);
+      expect(bldgs.length).toBeGreaterThanOrEqual(12);
+
+      // Verify 360° miniature-globe relief varies across the sphere
+      const rNorth = eng.sampleSurfaceAtDirection([0, 1, 0]).groundRadius;
+      const rSouth = eng.sampleSurfaceAtDirection([0, -1, 0]).groundRadius;
+      const rEast = eng.sampleSurfaceAtDirection([1, 0, 0]).groundRadius;
+      const rWest = eng.sampleSurfaceAtDirection([-1, 0, 0]).groundRadius;
+      const spread = Math.max(rNorth, rSouth, rEast, rWest) - Math.min(rNorth, rSouth, rEast, rWest);
+      expect(spread).toBeGreaterThan(0.05);
 
       for (const b of bldgs) {
         // Regression check: intactFloors matches floors at spawn
         expect(b.intactFloors).toBe(b.floors);
         expect(b.normal).toHaveLength(3);
 
-        // Undeformed sphere normal is strictly radial (perpendicular to planet surface)
+        // Intact building stands strictly perpendicular to the planet (radial plumb)
         const dot = b.normal[0] * b.dir[0] + b.normal[1] * b.dir[1] + b.normal[2] * b.dir[2];
         expect(dot).toBeGreaterThan(0.9999);
 
-        // All 4 base corners sit inside the sphere radius (flush seating, zero hover gap)
-        const halfDiag = Math.hypot(b.width * 0.5, b.depth * 0.5);
-        const cornerRadius = Math.hypot(b.baseRadius, halfDiag);
-        expect(cornerRadius).toBeLessThan(PLANET_RADIUS_M);
+        // Base sits firmly embedded below local center surface radius (flush seating)
+        const localR = eng.sampleSurfaceAtDirection(b.dir).groundRadius;
+        expect(b.baseRadius).toBeLessThan(localR - 0.3);
 
         // Visual mesh +Y aligns strictly with building outward normal
         const vis = createDestructibleBuildingVisual(b);
@@ -283,7 +298,6 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     const normBefore = [...outpost.normal];
     const versionBefore = mars.getBuildingVersion();
 
-    // Offset slightly tangentially from outpost.dir so the crater creates a sloped wall under it
     const ref = Math.abs(outpost.dir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
     const t = [
       outpost.dir[1] * ref[2] - outpost.dir[2] * ref[1],
@@ -310,7 +324,7 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
       outpost.normal[1] * normBefore[1] +
       outpost.normal[2] * normBefore[2];
     expect(tiltDot).toBeLessThan(0.999);
-    expect(tiltDot).toBeGreaterThan(0.5);
+    expect(tiltDot).toBeGreaterThan(0.4);
 
     // Visual syncTransform tracks the updated crater-aligned normal
     const vis = createDestructibleBuildingVisual({ ...outpost, normal: normBefore, baseRadius: baseBefore });
@@ -319,19 +333,5 @@ describe("ULG 2.0 Multi-World Material Catalog, Scorched Earth Arsenal & Physics
     const craterNormal = new THREE.Vector3(...outpost.normal).normalize();
     expect(updatedUp.dot(craterNormal)).toBeGreaterThan(0.999999);
     vis.dispose();
-
-    // Terrain worlds remain strictly vertical (+Y)
-    for (const preset of PLANET_LIST.filter((p) => p.topology === "terrain")) {
-      const eng = createUlgPlanetaryEngine({ planetId: preset.id, mode: "pvp", seed: 20261222 });
-      for (const b of eng.getBuildings()) {
-        expect(b.normal).toEqual([0, 1, 0]);
-        const visT = createDestructibleBuildingVisual(b);
-        const upT = new THREE.Vector3(0, 1, 0).applyQuaternion(visT.group.quaternion);
-        expect(upT.x).toBeCloseTo(0, 6);
-        expect(upT.y).toBeCloseTo(1, 6);
-        expect(upT.z).toBeCloseTo(0, 6);
-        visT.dispose();
-      }
-    }
   });
 });

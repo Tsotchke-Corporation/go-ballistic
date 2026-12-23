@@ -77,8 +77,8 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
   };
 
   const mat = planetProfile?.material;
-  const terrainWorlds = PLANET_LIST.filter((p) => p.topology === "terrain");
-  const sphereWorlds = PLANET_LIST.filter((p) => p.topology === "sphere");
+  const urbanPlanets = PLANET_LIST.filter((p) => p.category === "urban");
+  const deepSpacePlanets = PLANET_LIST.filter((p) => p.category !== "urban");
 
   return (
     <div className="mp-lobby">
@@ -238,40 +238,12 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
           {/* Right column: Multi-World Selector (3D Cities & Islands + Spherical Planets) */}
           <div className="mp-panel">
             <h3>
-              3D Cities, Islands &amp; Planets ({planetProfile?.fromUlgmb01 ? "ULGMB01 ✓" : "Loading"})
+              360° Tiny Planets ({planetProfile?.fromUlgmb01 ? "ULGMB01 ✓" : "Loading"})
             </h3>
 
-            <div className="mp-subhead">Worms-3D Destructible Cities &amp; Terrain</div>
+            <div className="mp-subhead">360° City &amp; Citadel Planets</div>
             <div className="mp-planet-list">
-              {terrainWorlds.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`mp-planet-card ${selectedPlanetId === p.id ? "active" : ""}`}
-                  onClick={() => setSelectedPlanetId(p.id)}
-                >
-                  <div className="mp-planet-top">
-                    <span
-                      className="mp-planet-orb"
-                      style={{
-                        background: `linear-gradient(135deg, #${p.rimColorHex.toString(16).padStart(6, "0")}, #${p.baseColorHex.toString(16).padStart(6, "0")})`,
-                        boxShadow: `0 0 10px #${p.accentColorHex.toString(16).padStart(6, "0")}`,
-                      }}
-                    />
-                    <div>
-                      <div className="mp-planet-name">{p.name}</div>
-                      <div className="mp-planet-sub">
-                        {p.buildingCount} bldgs · {p.maxWindMS}m/s wind
-                      </div>
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            <div className="mp-subhead">360° Orbital Planets</div>
-            <div className="mp-planet-list">
-              {sphereWorlds.map((p) => (
+              {urbanPlanets.map((p) => (
                 <button
                   key={p.id}
                   type="button"
@@ -289,7 +261,35 @@ export default function MultiplayerLobby({ botCount, setBotCount, onDeploy, onOp
                     <div>
                       <div className="mp-planet-name">{p.name}</div>
                       <div className="mp-planet-sub">
-                        {p.materialSymbol} · {p.gravityMultiplier.toFixed(2)}g
+                        {p.buildingCount} bldgs · {p.maxWindMS}m/s wind
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="mp-subhead">360° Deep-Space Planets</div>
+            <div className="mp-planet-list">
+              {deepSpacePlanets.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`mp-planet-card ${selectedPlanetId === p.id ? "active" : ""}`}
+                  onClick={() => setSelectedPlanetId(p.id)}
+                >
+                  <div className="mp-planet-top">
+                    <span
+                      className="mp-planet-orb"
+                      style={{
+                        background: `radial-gradient(circle at 35% 35%, #${p.rimColorHex.toString(16).padStart(6, "0")}, #${p.baseColorHex.toString(16).padStart(6, "0")})`,
+                        boxShadow: `0 0 10px #${p.atmosphereHex.toString(16).padStart(6, "0")}`,
+                      }}
+                    />
+                    <div>
+                      <div className="mp-planet-name">{p.name}</div>
+                      <div className="mp-planet-sub">
+                        {p.buildingCount} bldgs · {p.gravityMultiplier.toFixed(2)}g
                       </div>
                     </div>
                   </div>

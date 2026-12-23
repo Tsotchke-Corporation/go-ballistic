@@ -684,7 +684,7 @@ function App() {
         </div>
         {ulgTelemetry && (
           <div className="hud-phys-sub">
-            {ulgTelemetry.planetName} ({ulgTelemetry.topology === "terrain" ? "3D Terrain" : "Sphere"}) ·{" "}
+            {ulgTelemetry.planetName} (360° Planet) ·{" "}
             {ulgTelemetry.gravityMS2.toFixed(1)} m/s² · {gpuStats?.available ? "WebGPU" : "WebGL"}
           </div>
         )}

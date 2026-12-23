@@ -185,7 +185,22 @@ async function run() {
       throw new Error(`Expected music mute button to unmute on second click, got aria-pressed='${afterUnmute}'`);
     }
 
-    // 2c. Verify spherical planet buildings stand perpendicular to the planet crust
+    // 2c. Verify Neo-Metropolis & Obsidian Iron are full 360° tiny planets with perpendicular buildings
+    if (snap1.topology !== "sphere") {
+      throw new Error(`Expected Neo-Metropolis to be a full spherical planet, got topology='${snap1.topology}'`);
+    }
+    const cityBuildings = await page1.evaluate(() =>
+      window.__goBallisticDebug?.getBuildingVisualStates?.(),
+    );
+    if (!Array.isArray(cityBuildings) || cityBuildings.length < 14) {
+      throw new Error(`Expected >=14 radial city buildings on Neo-Metropolis, got ${cityBuildings?.length}`);
+    }
+    for (const b of cityBuildings) {
+      if (b.alignmentDot < 0.999 || b.intactFloors !== b.floors) {
+        throw new Error(`City spherical building misaligned or broken at spawn: ${JSON.stringify(b)}`);
+      }
+    }
+
     const spherePage = await context.newPage();
     spherePage.on("pageerror", (err) => pageErrors.push(`sphere pageerror: ${err.message}`));
     await spherePage.goto(`${baseUrl}?room=SPHERE-CHECK&planet=obsidian-iron&mode=solo&e2e=1`, {
@@ -195,7 +210,7 @@ async function run() {
       () =>
         spherePage.evaluate(() => {
           const list = window.__goBallisticDebug?.getBuildingVisualStates?.();
-          return Array.isArray(list) && list.length >= 6 ? list : null;
+          return Array.isArray(list) && list.length >= 12 ? list : null;
         }),
       15_000,
       "Obsidian Iron spherical buildings initialization",

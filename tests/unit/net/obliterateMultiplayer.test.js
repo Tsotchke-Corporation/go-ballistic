@@ -106,7 +106,12 @@ describe("PeerCompute Multiplayer Session, Multi-World Buildings, Turns & Shop S
     expect(quipsSeenByB).toHaveLength(1);
 
     const bldg0 = engineA.getBuildings()[0];
-    const origin = [0, 12, 0];
+    const bldgPos = [
+      bldg0.dir[0] * (bldg0.baseRadius + 2),
+      bldg0.dir[1] * (bldg0.baseRadius + 2),
+      bldg0.dir[2] * (bldg0.baseRadius + 2),
+    ];
+    const origin = [0, 0, PLANET_RADIUS_M + 1.5];
     const dir = [0.2, 0.5, 0.8];
     const projA = engineA.spawnProjectile({
       shooterId: peerA.selfId,
@@ -131,23 +136,24 @@ describe("PeerCompute Multiplayer Session, Multi-World Buildings, Turns & Shop S
     // Impact carves crater & collapses skyscraper floors -> synced to Peer B!
     const stampA = engineA.applyCraterStamp({
       id: "crater-city-1",
-      worldPos: [bldg0.x, bldg0.baseY + 2, bldg0.z],
+      dir: bldg0.dir,
+      worldPos: bldgPos,
       weaponId: "nuke",
       shooterId: peerA.selfId,
     });
-    const collapsed = engineA.damageBuildingsAt([bldg0.x, bldg0.baseY + 3, bldg0.z], WEAPON_CATALOG.nuke);
+    const collapsed = engineA.damageBuildingsAt(bldgPos, WEAPON_CATALOG.nuke);
     peerA.broadcastImpactCrater({
       crater: stampA,
       collapsedBuildings: collapsed,
       weaponId: "nuke",
-      position: [bldg0.x, bldg0.baseY + 2, bldg0.z],
+      position: bldgPos,
     });
     // Idempotent duplicate check
     peerA.broadcastImpactCrater({
       crater: stampA,
       collapsedBuildings: collapsed,
       weaponId: "nuke",
-      position: [bldg0.x, bldg0.baseY + 2, bldg0.z],
+      position: bldgPos,
     });
 
     expect(engineB.getCraters()).toHaveLength(1);

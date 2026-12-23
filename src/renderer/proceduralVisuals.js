@@ -278,8 +278,9 @@ export function createFresnelAtmosphereMesh(radius, colorHex = 0x38bdf8) {
       varying vec3 vNormal;
       varying vec3 vViewDir;
       void main() {
-        float rim = pow(clamp(0.72 - dot(vNormal, vViewDir), 0.0, 1.0), 2.4);
-        gl_FragColor = vec4(uColor * 1.4, rim * 0.65);
+        float ndotv = clamp(-dot(vNormal, vViewDir), 0.0, 1.0);
+        float halo = pow(ndotv, 2.6) * 1.25;
+        gl_FragColor = vec4(uColor * 1.15, clamp(halo, 0.0, 0.5));
       }
     `,
   });
@@ -649,14 +650,14 @@ export function createDestructibleBuildingVisual(bldg) {
   let plinthGeo = null;
   let plinthMat = null;
   if (bldg.topology === "sphere") {
-    plinthGeo = new THREE.BoxGeometry(bldg.width + 0.28, 0.9, bldg.depth + 0.28);
+    plinthGeo = new THREE.BoxGeometry(bldg.width + 0.28, 1.8, bldg.depth + 0.28);
     plinthMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(bldg.colorHex).multiplyScalar(0.55),
       roughness: 0.82,
       metalness: 0.45,
     });
     plinth = new THREE.Mesh(plinthGeo, plinthMat);
-    plinth.position.y = -0.1;
+    plinth.position.y = -0.55;
     plinth.castShadow = true;
     plinth.receiveShadow = true;
     group.add(plinth);

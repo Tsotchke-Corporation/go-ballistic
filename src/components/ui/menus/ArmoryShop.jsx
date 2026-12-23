@@ -51,7 +51,7 @@ export default function ArmoryShop({ onReadyDeploy }) {
         <div className="armory-header">
           <div>
             <div className="armory-eyebrow">
-              ROUND {roundNumber} OF {totalRounds} · NEXT DROPZONE: {nextWorld.name.toUpperCase()} ({nextWorld.topology === "terrain" ? "3D CITY / ISLAND" : "360° PLANET"})
+              ROUND {roundNumber} OF {totalRounds} · NEXT DROPZONE: {nextWorld.name.toUpperCase()} (360° TINY PLANET)
             </div>
             <h1 className="armory-title">GO BALLISTIC ARMORY &amp; BLACK MARKET</h1>
           </div>
