@@ -4,6 +4,7 @@ import { useSettingsStore } from "./state/stores/settingsStore";
 import { useAudio } from "./hooks/useAudio";
 import { useOpenGameSDK } from "./hooks/useOpenGameSDK";
 import { createObliterateArena } from "./renderer/ObliterateArenaScene.js";
+import { computeAnalogStickVector } from "./renderer/arenaInputController.js";
 import { getWeaponSpec } from "./engine/ulgMaterialCatalog.js";
 import {
   FIRING_MODES,
@@ -28,7 +29,8 @@ function App() {
   const mountRef = useRef(null);
   const arenaRef = useRef(null);
   const joystickRef = useRef(null);
-  const keysRef = useRef({ w: false, a: false, s: false, d: false });
+  const joystickPointerIdRef = useRef(null);
+  const keysRef = useRef({ w: false, a: false, s: false, d: false, analogX: 0, analogY: 0 });
   const sdkRef = useRef({ sdk: null, sdkReady: false });
 
   const [urlParams] = useState(() => parseMultiplayerUrlParams());
@@ -108,6 +110,8 @@ function App() {
   const [followCam, setFollowCam] = useState(() => firingMode !== FIRING_MODES.REALTIME);
   const [joystickPos, setJoystickPos] = useState({ x: 0, y: 0 });
   const [joystickActive, setJoystickActive] = useState(false);
+  const [aimLockInfo, setAimLockInfo] = useState(null);
+  const [liveStatusMsg, setLiveStatusMsg] = useState("");
 
   const victory = gameStatus === "victory";
   const isRoundSummary = gameStatus === "round-summary" || gameStatus === "tournament-over";
@@ -193,6 +197,16 @@ function App() {
         settings: { pixelSize, postProcessing, particleDensity },
       },
       onDefeat: (reason) => setDefeatReason(reason),
+      onAimTargetChange: (lock) => {
+        setAimLockInfo(lock);
+        if (lock) {
+          setLiveStatusMsg(
+            lock.capped
+              ? `Aimed at max capped power ${lock.velocity}%, elevation ${lock.angle} degrees, azimuth ${lock.heading} degrees`
+              : `Target aimed: power ${lock.velocity}%, elevation ${lock.angle} degrees, azimuth ${lock.heading} degrees`,
+          );
+        }
+      },
     });
     arenaRef.current = arena;
 
@@ -220,14 +234,69 @@ function App() {
     (w) => w.infinite || (Number(inventory.weapons[w.id]) || 0) > 0,
   );
 
-  // Keyboard controls
+  const resetAllDriveInputs = () => {
+    keysRef.current.w = false;
+    keysRef.current.a = false;
+    keysRef.current.s = false;
+    keysRef.current.d = false;
+    keysRef.current.analogX = 0;
+    keysRef.current.analogY = 0;
+    joystickPointerIdRef.current = null;
+    setJoystickActive(false);
+    setJoystickPos({ x: 0, y: 0 });
+  };
+
+  // Clear any held movement whenever match pauses, blurs, or hides
+  useEffect(() => {
+    if (gameStatus !== "playing") {
+      resetAllDriveInputs();
+    }
+  }, [gameStatus]);
+
+  // Keyboard controls (deliberate fire, accessible focus handling, fine/coarse aim, release safety)
   useEffect(() => {
     if (!isArenaMounted) return;
 
+    const isTextEntryTarget = (target) =>
+      Boolean(target?.closest?.("input, textarea, select, [contenteditable='true']"));
+
+    const isInteractiveUiTarget = (target) =>
+      Boolean(target?.closest?.("button, a, summary, input, textarea, select, [role='button'], [contenteditable='true']"));
+
     const handleKeyDown = (event) => {
-      if (event.target?.tagName === "INPUT" || event.target?.tagName === "TEXTAREA") return;
+      const target = event.target;
       const key = event.key.toLowerCase();
-      if (key in keysRef.current) keysRef.current[key] = true;
+
+      if (key === "escape") {
+        event.preventDefault();
+        resetAllDriveInputs();
+        if (showHelp) {
+          setShowHelp(false);
+          return;
+        }
+        if (showScoreboard) {
+          setShowScoreboard(false);
+          return;
+        }
+        if (showChat) {
+          setShowChat(false);
+          return;
+        }
+        const stEsc = useGameStore.getState();
+        if (stEsc.gameStatus === "playing") stEsc.setGameStatus("paused");
+        else if (stEsc.gameStatus === "paused") stEsc.setGameStatus("playing");
+        return;
+      }
+
+      if (isTextEntryTarget(target)) return;
+
+      const st = useGameStore.getState();
+      if (st.gameStatus !== "playing") return;
+
+      if (key === "w" || key === "a" || key === "s" || key === "d") {
+        keysRef.current[key] = true;
+        return;
+      }
 
       const adj = (normal, fine, coarse) => {
         if (event.shiftKey) return fine;
@@ -235,29 +304,31 @@ function App() {
         return normal;
       };
 
-      const st = useGameStore.getState();
       const cfg = st.weaponConfig;
       const maxVel = st.getMaxVelocityCap();
 
       if (event.key === " ") {
+        // Keep firing deliberate: do not hijack Space when activating focused HUD controls or auto-repeating
+        if (isInteractiveUiTarget(target)) return;
         event.preventDefault();
+        if (event.repeat) return;
         arenaRef.current?.fireLocalWeapon();
-      } else if (key === "q") {
+      } else if (key === "q" || event.key === "ArrowLeft") {
         event.preventDefault();
         st.setHeading((cfg.heading - adj(5, 1, 15) + 360) % 360);
-      } else if (key === "e") {
+      } else if (key === "e" || event.key === "ArrowRight") {
         event.preventDefault();
         st.setHeading((cfg.heading + adj(5, 1, 15)) % 360);
-      } else if (key === "r") {
+      } else if (key === "r" || event.key === "ArrowUp") {
         event.preventDefault();
         st.setAngle(Math.max(0, Math.min(90, cfg.angle + adj(5, 1, 15))));
-      } else if (key === "f") {
+      } else if (key === "f" || event.key === "ArrowDown") {
         event.preventDefault();
         st.setAngle(Math.max(0, Math.min(90, cfg.angle - adj(5, 1, 15))));
-      } else if (key === "t") {
+      } else if (key === "t" || event.key === "+" || event.key === "=" || event.key === "PageUp") {
         event.preventDefault();
         st.setVelocity(Math.max(10, Math.min(maxVel, cfg.velocity + adj(5, 1, 10))));
-      } else if (key === "g") {
+      } else if (key === "g" || event.key === "-" || event.key === "_" || event.key === "PageDown") {
         event.preventDefault();
         st.setVelocity(Math.max(10, Math.min(maxVel, cfg.velocity - adj(5, 1, 10))));
       } else if (key === "[" || key === "]") {
@@ -290,73 +361,89 @@ function App() {
         event.preventDefault();
         arenaRef.current?.focusLocalTank();
       } else if (key === "tab") {
-        event.preventDefault();
-        setShowScoreboard(true);
+        if (!event.shiftKey && !isInteractiveUiTarget(target)) {
+          event.preventDefault();
+          setShowScoreboard(true);
+        }
       } else if (key === "h") {
         event.preventDefault();
         audio.playSFX("ui-click", { volume: 0.18 });
         setShowHelp((prev) => !prev);
-      } else if (key === "escape") {
-        event.preventDefault();
-        if (st.gameStatus === "playing") st.setGameStatus("paused");
-        else if (st.gameStatus === "paused") st.setGameStatus("playing");
       }
     };
 
     const handleKeyUp = (event) => {
       const key = event.key.toLowerCase();
-      if (key in keysRef.current) keysRef.current[key] = false;
+      if (key === "w" || key === "a" || key === "s" || key === "d") {
+        keysRef.current[key] = false;
+      }
       if (key === "tab") setShowScoreboard(false);
+    };
+
+    const handleWindowBlur = () => {
+      resetAllDriveInputs();
+      setShowScoreboard(false);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) resetAllDriveInputs();
     };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleWindowBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [isArenaMounted, audio]);
+  }, [isArenaMounted, audio, showHelp, showScoreboard, showChat]);
 
-  // Touch virtual joystick listeners
-  useEffect(() => {
+  const applyStickClientPosition = (clientX, clientY) => {
     const el = joystickRef.current;
-    if (!el || !isArenaMounted) return;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const dx = clientX - rect.left - rect.width / 2;
+    const dy = clientY - rect.top - rect.height / 2;
+    const stick = computeAnalogStickVector(dx, dy, 40, 0.16);
+    setJoystickPos({ x: stick.knobX, y: stick.knobY });
+    keysRef.current.analogX = stick.analogX;
+    keysRef.current.analogY = stick.analogY;
+  };
 
-    const applyTouch = (touch) => {
-      const rect = el.getBoundingClientRect();
-      const x = touch.clientX - rect.left - rect.width / 2;
-      const y = touch.clientY - rect.top - rect.height / 2;
-      const dist = Math.hypot(x, y);
-      const maxD = 40;
-      const cx = dist > maxD ? (x / dist) * maxD : x;
-      const cy = dist > maxD ? (y / dist) * maxD : y;
-      setJoystickPos({ x: cx, y: cy });
-      keysRef.current.w = cy < -14;
-      keysRef.current.s = cy > 14;
-      keysRef.current.a = cx < -14;
-      keysRef.current.d = cx > 14;
-    };
+  const handleJoystickPointerDown = (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    joystickPointerIdRef.current = e.pointerId;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setJoystickActive(true);
+    applyStickClientPosition(e.clientX, e.clientY);
+  };
 
-    const onStart = (e) => { e.preventDefault(); setJoystickActive(true); if (e.touches[0]) applyTouch(e.touches[0]); };
-    const onMove = (e) => { e.preventDefault(); if (e.touches[0]) applyTouch(e.touches[0]); };
-    const onEnd = (e) => {
-      e.preventDefault();
-      setJoystickActive(false);
-      setJoystickPos({ x: 0, y: 0 });
-      keysRef.current.w = false; keysRef.current.s = false; keysRef.current.a = false; keysRef.current.d = false;
-    };
+  const handleJoystickPointerMove = (e) => {
+    if (joystickPointerIdRef.current !== e.pointerId) return;
+    e.preventDefault();
+    applyStickClientPosition(e.clientX, e.clientY);
+  };
 
-    el.addEventListener("touchstart", onStart, { passive: false });
-    el.addEventListener("touchmove", onMove, { passive: false });
-    el.addEventListener("touchend", onEnd, { passive: false });
-    el.addEventListener("touchcancel", onEnd, { passive: false });
-    return () => {
-      el.removeEventListener("touchstart", onStart);
-      el.removeEventListener("touchmove", onMove);
-      el.removeEventListener("touchend", onEnd);
-      el.removeEventListener("touchcancel", onEnd);
-    };
-  }, [isArenaMounted]);
+  const handleJoystickPointerRelease = (e) => {
+    if (joystickPointerIdRef.current !== null && e.pointerId !== joystickPointerIdRef.current) return;
+    if (e.currentTarget?.hasPointerCapture?.(e.pointerId)) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
+    }
+    joystickPointerIdRef.current = null;
+    setJoystickActive(false);
+    setJoystickPos({ x: 0, y: 0 });
+    keysRef.current.analogX = 0;
+    keysRef.current.analogY = 0;
+  };
 
   const handleCopyInvite = async () => {
     const url = buildInviteUrl({
@@ -467,9 +554,16 @@ function App() {
 
   return (
     <div className="arena-root">
+      <div className="sr-only" role="status" aria-live="polite">
+        {liveStatusMsg}
+      </div>
       {gameStatus === "paused" && <PauseMenu />}
 
-      <div ref={mountRef} className="arena-canvas-mount" />
+      <div
+        ref={mountRef}
+        className="arena-canvas-mount"
+        aria-label="3D orbital battlefield — click or tap to aim, drag to orbit, scroll or pinch to zoom"
+      />
 
       {/* Top-Left: Hull HP, Shield Dome, Fuel, Cash & Scorched Earth Accessory Belt */}
       <div className="hud-card hud-top-left">
@@ -793,38 +887,15 @@ function App() {
 
         <div
           ref={joystickRef}
-          className="hud-joystick"
-          onMouseDown={(e) => {
-            setJoystickActive(true);
-            const rect = e.currentTarget.getBoundingClientRect();
-            const x = e.clientX - rect.left - rect.width / 2;
-            const y = e.clientY - rect.top - rect.height / 2;
-            const d = Math.hypot(x, y);
-            const cx = d > 40 ? (x / d) * 40 : x;
-            const cy = d > 40 ? (y / d) * 40 : y;
-            setJoystickPos({ x: cx, y: cy });
-            keysRef.current.w = cy < -14; keysRef.current.s = cy > 14; keysRef.current.a = cx < -14; keysRef.current.d = cx > 14;
-          }}
-          onMouseMove={(e) => {
-            if (!joystickActive) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const x = e.clientX - rect.left - rect.width / 2;
-            const y = e.clientY - rect.top - rect.height / 2;
-            const d = Math.hypot(x, y);
-            const cx = d > 40 ? (x / d) * 40 : x;
-            const cy = d > 40 ? (y / d) * 40 : y;
-            setJoystickPos({ x: cx, y: cy });
-            keysRef.current.w = cy < -14; keysRef.current.s = cy > 14; keysRef.current.a = cx < -14; keysRef.current.d = cx > 14;
-          }}
-          onMouseUp={() => {
-            setJoystickActive(false); setJoystickPos({ x: 0, y: 0 });
-            keysRef.current.w = false; keysRef.current.s = false; keysRef.current.a = false; keysRef.current.d = false;
-          }}
-          onMouseLeave={() => {
-            if (!joystickActive) return;
-            setJoystickActive(false); setJoystickPos({ x: 0, y: 0 });
-            keysRef.current.w = false; keysRef.current.s = false; keysRef.current.a = false; keysRef.current.d = false;
-          }}
+          className={`hud-joystick ${joystickActive ? "active" : ""}`}
+          role="application"
+          aria-label="Analog drive stick — hold and drag to drive"
+          data-testid="hud-joystick"
+          onPointerDown={handleJoystickPointerDown}
+          onPointerMove={handleJoystickPointerMove}
+          onPointerUp={handleJoystickPointerRelease}
+          onPointerCancel={handleJoystickPointerRelease}
+          onLostPointerCapture={handleJoystickPointerRelease}
         >
           <div className="hud-joystick-ring" />
           <div
@@ -859,7 +930,20 @@ function App() {
           <input id="elevation" type="range" min="0" max="90" value={angle} onChange={(e) => setAngle(Number(e.target.value))} />
         </div>
         <div className="hud-slider-row">
-          <label htmlFor="azimuth">Azimuth <strong>{heading}°</strong></label>
+          <label htmlFor="azimuth">
+            Azimuth{" "}
+            <span>
+              {aimLockInfo && (
+                <span
+                  className={`aim-lock-tag ${aimLockInfo.capped ? "capped" : ""}`}
+                  data-testid="aim-lock-tag"
+                >
+                  {aimLockInfo.capped ? "CAP" : "LOCK"}
+                </span>
+              )}
+              <strong>{heading}°</strong>
+            </span>
+          </label>
           <input id="azimuth" type="range" min="0" max="359" value={heading} onChange={(e) => setHeading(Number(e.target.value))} />
         </div>
         <button
@@ -988,16 +1072,17 @@ function App() {
 
       {/* Help Modal */}
       {showHelp && (
-        <div className="hud-modal-overlay">
+        <div className="hud-modal-overlay" role="dialog" aria-modal="true" aria-label="Go Ballistic Controls">
           <div className="hud-help-card">
             <h2>GO BALLISTIC CONTROLS</h2>
-            <p><strong>WASD / Joystick:</strong> Drive over city blocks, cliffs &amp; spherical planets</p>
-            <p><strong>Drag Mouse + Wheel:</strong> Orbit &amp; zoom 3D battlefield</p>
-            <p><strong>Space:</strong> Fire / Lock Volley shot</p>
+            <p><strong>Click / Tap Battlefield:</strong> Aim at selected point with ULG preview (never auto-fires)</p>
+            <p><strong>Drag + Wheel / Pinch:</strong> Orbit &amp; zoom 3D battlefield without shifting aim</p>
+            <p><strong>Hold WASD / Analog Stick:</strong> Drive tank across planets &amp; roofs (release stops)</p>
+            <p><strong>Space / Fire Button:</strong> Deliberate fire / Lock Volley shot</p>
             <p><strong>1–9 or [ / ]:</strong> Switch Scorched Earth weapons</p>
-            <p><strong>Q / E:</strong> Azimuth · <strong>R / F:</strong> Elevation · <strong>T / G:</strong> Power</p>
+            <p><strong>Q/E or ←/→:</strong> Azimuth · <strong>R/F or ↑/↓:</strong> Elevation · <strong>T/G or +/-:</strong> Power (Shift fine, Ctrl coarse)</p>
             <p><strong>V:</strong> Activate Shield · <strong>B:</strong> Use Battery (+40 HP) · <strong>C:</strong> Center Camera</p>
-            <p><strong>Tab:</strong> PeerCompute Roster · <strong>M:</strong> Mute Music · <strong>H:</strong> Help · <strong>ESC:</strong> Pause</p>
+            <p><strong>Tab:</strong> PeerCompute Roster · <strong>M:</strong> Mute Music · <strong>H:</strong> Help · <strong>ESC:</strong> Close / Pause</p>
             <button type="button" className="hud-fire-btn" onClick={() => setShowHelp(false)}>
               CLOSE
             </button>

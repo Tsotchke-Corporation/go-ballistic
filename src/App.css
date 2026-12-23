@@ -23,6 +23,38 @@ body {
 .arena-canvas-mount {
   width: 100%;
   height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.aim-lock-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #031524;
+  background: #38e8ff;
+  vertical-align: middle;
+}
+
+.aim-lock-tag.capped {
+  background: #fb7185;
+  color: #1f060c;
 }
 
 .hud-card {
@@ -407,6 +439,16 @@ body {
   width: 100px;
   height: 100px;
   touch-action: none;
+  cursor: grab;
+}
+
+.hud-joystick.active {
+  cursor: grabbing;
+}
+
+.hud-joystick.active .hud-joystick-ring {
+  border-color: var(--ice);
+  box-shadow: 0 0 12px rgba(56, 232, 255, 0.35);
 }
 
 .hud-joystick-ring {
@@ -660,7 +702,7 @@ body {
   .hud-slider-row { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 8px; min-height: 24px; }
   .hud-slider-row strong, .hud-slider-row label { font-size: 13px; }
   .hud-slider-row input { min-width: 0; }
-  .cap-warn { display: none; }
+  .cap-warn, .aim-lock-tag { display: none; }
   .hud-cam-row { max-width: 180px; }
   .hud-fire-btn { padding: 9px 4px; font-size: 16px; }
   .hud-physics { font-size: 13px; }

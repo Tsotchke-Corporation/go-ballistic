@@ -39,6 +39,14 @@ import {
   createUlgPlanetaryEngine,
 } from "../engine/ulgPlanetaryPhysics.js";
 import {
+  getWorldTangentFrame,
+  solveUlgAimForTarget,
+} from "../engine/ulgAimSolver.js";
+import {
+  createArenaPointerController,
+  parallelTransportCameraUp,
+} from "./arenaInputController.js";
+import {
   MAX_MPM_PARTICLES,
   computeUlgThermalColorHex,
 } from "../engine/ulgMpmBlastEngine.js";
@@ -94,6 +102,14 @@ function orientMeshOnWorld(mesh, posVec, topology = "sphere", camera = null, yaw
   forward.normalize();
   const right = new THREE.Vector3().crossVectors(up, forward).normalize();
   forward = new THREE.Vector3().crossVectors(right, up).normalize();
+  if (!camera && yawRad) {
+    const c = Math.cos(yawRad);
+    const s = Math.sin(yawRad);
+    const rotRight = right.clone().multiplyScalar(c).addScaledVector(forward, s);
+    const rotForward = forward.clone().multiplyScalar(c).addScaledVector(right, -s);
+    right.copy(rotRight);
+    forward.copy(rotForward);
+  }
   const mat = new THREE.Matrix4().makeBasis(right, up, forward);
   mesh.quaternion.setFromRotationMatrix(mat);
 }
@@ -146,6 +162,7 @@ export function createObliterateArena({
   options = {},
   onDefeat = null,
   onVictory = null,
+  onAimTargetChange = null,
 } = {}) {
   const state0 = store.getState();
   const initialPlanetId = options.planetId || state0.selectedPlanetId || "metro-city";
@@ -187,10 +204,15 @@ export function createObliterateArena({
   let accumulatedTime = 0;
   let stepRes = null;
 
-  // Camera shake & dynamic explosion flash light
+  // Camera shake, orbit state & dynamic explosion flash light
   let shakeIntensity = 0;
   let followCamEnabled = initialFiringMode !== FIRING_MODES.REALTIME;
   let localYaw = 0;
+  let userControlsActive = false;
+  let pointerOrbiting = false;
+  let lastAimTarget = null;
+  let lastLandingPos = null;
+  let lastArcPointsCount = 0;
 
   // 1. ULG 2.0 Dual-Topology Physics Engine
   const physics = createUlgPlanetaryEngine({
@@ -309,12 +331,22 @@ export function createObliterateArena({
     controls.target.set(0, 4, 0);
   } else {
     controls = new TrackballControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    controls.staticMoving = false;
+    controls.dynamicDampingFactor = 0.16;
     controls.noPan = true;
-    controls.minDistance = 30;
+    controls.minDistance = 28;
     controls.maxDistance = Math.max(120, defaultDistance() * 1.15);
-    controls.rotateSpeed = 1.65;
+    controls.rotateSpeed = 1.45;
+    controls.zoomSpeed = 1.15;
   }
+  const handleControlsStart = () => {
+    userControlsActive = true;
+  };
+  const handleControlsEnd = () => {
+    userControlsActive = false;
+  };
+  controls.addEventListener("start", handleControlsStart);
+  controls.addEventListener("end", handleControlsEnd);
 
   const noise = createNoiseField();
   const sky = createOrbitalSky(renderer, preset0, noise, physics.getSpawnForSlot(0, 8).normal);
@@ -482,6 +514,23 @@ export function createObliterateArena({
   );
   landingMarker.visible = false;
   scene.add(landingMarker);
+
+  // Selected click/tap target lock reticle (distinct from live ULG landing ring)
+  const aimTargetMarker = new THREE.Mesh(
+    new THREE.RingGeometry(0.95, 1.18, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x38e8ff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    }),
+  );
+  aimTargetMarker.visible = false;
+  scene.add(aimTargetMarker);
+
+  const pickRaycaster = new THREE.Raycaster();
+  const prevCamPos = new THREE.Vector3();
 
   // Persistent last-shot Tracer Line (classic Scorched Earth Tracer calibration!)
   const lastShotTraceGeo = new THREE.BufferGeometry();
@@ -905,21 +954,43 @@ export function createObliterateArena({
     lastAppliedBuildingVersion = physics.getBuildingVersion();
   }
 
+  function frameCameraOverSpherePoint(pointVec, dist = defaultDistance(), resetHorizon = false) {
+    const dir = pointVec.clone().normalize();
+    const targetDist = clamp(dist, controls.minDistance, controls.maxDistance);
+    prevCamPos.copy(camera.position);
+    camera.position.copy(dir.clone().multiplyScalar(targetDist));
+    if (resetHorizon || prevCamPos.lengthSq() < 1e-4) {
+      const ref = Math.abs(dir.y) > 0.92 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+      camera.up.copy(ref).sub(dir.clone().multiplyScalar(ref.dot(dir))).normalize();
+    } else {
+      parallelTransportCameraUp(camera, prevCamPos, camera.position);
+    }
+    controls.target.set(0, 0, 0);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+  }
+
+  function clearAimTargetMarker() {
+    lastAimTarget = null;
+    aimTargetMarker.visible = false;
+    onAimTargetChange?.(null);
+  }
+
   function placeLocalPlayerAtSpawn(slotIndex = 0) {
     const spawn = physics.getSpawnForSlot(slotIndex, 8);
     localPos.set(spawn.position[0], spawn.position[1], spawn.position[2]);
     localVisual.group.position.copy(localPos);
     localTank = { position: [...spawn.position] };
     localVisual.setParachuteVisible(false);
-    orientMeshOnWorld(localVisual.group, localPos, topology, camera, localYaw);
+    orientMeshOnWorld(localVisual.group, localPos, topology, null, localYaw);
+    clearAimTargetMarker();
 
     if (topology === "terrain") {
       controls.target.copy(localPos);
       camera.position.set(localPos.x * 1.45 + 16, localPos.y + 24, localPos.z * 1.45 + 24);
       camera.lookAt(localPos);
     } else {
-      camera.position.copy(localPos.clone().normalize().multiplyScalar(defaultDistance()));
-      camera.lookAt(0, 0, 0);
+      frameCameraOverSpherePoint(localPos, defaultDistance(), true);
     }
   }
 
@@ -1058,12 +1129,11 @@ export function createObliterateArena({
     const st = store.getState();
     const { velocity, angle, heading } = st.weaponConfig;
     const cappedVel = Math.min(velocity, st.getMaxVelocityCap());
-    const basis = computeCameraTangentBasis(localPos, camera, topology);
     const launchDir = computeLaunchDirection(
       [localPos.x, localPos.y, localPos.z],
       angle,
       heading,
-      basis,
+      null,
       topology,
     );
 
@@ -1086,6 +1156,8 @@ export function createObliterateArena({
     const isLaser = getWeaponSpec(st.currentWeapon).behavior === "laser";
     for (let i = 0; i < points.length; i++) aimArcPoints.set(points[i], i * 3);
     aimArcGeo.setDrawRange(0, points.length);
+    lastArcPointsCount = points.length;
+    lastLandingPos = contact ? [...points.at(-1)] : null;
     landingMarker.visible = contact && st.alive;
     if (contact) {
       landingMarker.position.fromArray(points.at(-1));
@@ -1096,7 +1168,123 @@ export function createObliterateArena({
     aimArcMat.color.setHex(isLaser ? 0x00ffff : st.homingArmed ? 0xff4081 : 0xffb832);
     aimArcLine.visible = st.alive && st.gameStatus === "playing";
     aimDots.visible = aimArcLine.visible && !isLaser;
+    aimTargetMarker.visible = Boolean(lastAimTarget) && st.alive && st.gameStatus === "playing";
   }
+
+  function aimAtWorldPoint(targetPoint, hitKind = "surface") {
+    const st = store.getState();
+    if (st.gameStatus !== "playing" || !st.alive || !Array.isArray(targetPoint) || targetPoint.length !== 3) {
+      return null;
+    }
+    const maxVelCap = st.getMaxVelocityCap();
+    const sol = solveUlgAimForTarget({
+      engine: physics,
+      origin: localPos.toArray(),
+      targetPoint,
+      weaponId: st.currentWeapon,
+      maxVelocityPct: maxVelCap,
+      minVelocityPct: 10,
+      shooterId: multiplayer.selfId,
+      homing: st.homingArmed,
+      players: getSimPlayersList(),
+      currentHeading: st.weaponConfig.heading,
+      currentAngle: st.weaponConfig.angle,
+      currentVelocity: st.weaponConfig.velocity,
+      samples: maxArcSamples,
+    });
+    if (!sol) return null;
+
+    st.updateWeaponConfig({
+      heading: sol.heading,
+      angle: sol.angle,
+      velocity: sol.velocity,
+    });
+
+    const targetVec = new THREE.Vector3(targetPoint[0], targetPoint[1], targetPoint[2]);
+    const surfNormal =
+      topology === "terrain" ? new THREE.Vector3(0, 1, 0) : targetVec.clone().normalize();
+    aimTargetMarker.position.copy(targetVec).addScaledVector(surfNormal, 0.22);
+    aimTargetMarker.quaternion.setFromUnitVectors(tmpUpAxis, surfNormal);
+    aimTargetMarker.material.color.setHex(sol.capped ? 0xfb7185 : 0x38e8ff);
+    aimTargetMarker.visible = true;
+
+    lastAimTarget = {
+      ...sol,
+      hitKind,
+      maxVelocityCap: maxVelCap,
+      atMs: Date.now(),
+    };
+    updateBarrelAndAimArc();
+    audio?.playSFX?.("ui-click", { volume: 0.14 });
+    onAimTargetChange?.(lastAimTarget);
+    return lastAimTarget;
+  }
+
+  function pickWorldTargetAtNdc(ndcX, ndcY) {
+    camera.updateMatrixWorld(true);
+    pickRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+
+    // 1. Prioritize direct hits on enemy tanks and targets
+    const entityPickables = [];
+    for (const entry of remoteVisuals.values()) {
+      if (entry.alive && entry.visual?.group?.visible) {
+        entityPickables.push({ obj: entry.visual.group, center: () => entry.currentPos.toArray(), kind: "tank" });
+      }
+    }
+    for (const bot of bots) {
+      if (bot.alive && bot.visual?.group?.visible) {
+        entityPickables.push({ obj: bot.visual.group, center: () => [...bot.position], kind: "tank" });
+      }
+    }
+    for (const mesh of targetMeshes.values()) {
+      if (mesh.visible) {
+        entityPickables.push({ obj: mesh, center: () => mesh.position.toArray(), kind: "target" });
+      }
+    }
+    if (entityPickables.length > 0) {
+      let bestEnt = null;
+      let bestDist = Infinity;
+      for (const item of entityPickables) {
+        const hits = pickRaycaster.intersectObject(item.obj, true);
+        if (hits.length > 0 && hits[0].distance < bestDist) {
+          bestDist = hits[0].distance;
+          bestEnt = item;
+        }
+      }
+      if (bestEnt) {
+        return { point: bestEnt.center(), hitKind: bestEnt.kind };
+      }
+    }
+
+    // 2. Raycast destructible buildings, planet crust, and sea
+    const worldObjects = [worldMesh];
+    if (seaMesh) worldObjects.push(seaMesh);
+    for (const vis of buildingVisuals.values()) {
+      if (vis.group?.visible) worldObjects.push(vis.group);
+    }
+    const worldHits = pickRaycaster.intersectObjects(worldObjects, true);
+    if (worldHits.length > 0) {
+      const hit = worldHits[0];
+      const hitKind = hit.object === worldMesh ? "surface" : hit.object === seaMesh ? "sea" : "building";
+      return { point: [hit.point.x, hit.point.y, hit.point.z], hitKind };
+    }
+    return null;
+  }
+
+  const pointerController = createArenaPointerController({
+    domElement: renderer.domElement,
+    onOrbitStateChange: (active) => {
+      pointerOrbiting = Boolean(active);
+    },
+    onTapPick: ({ ndcX, ndcY }) => {
+      const st = store.getState();
+      if (st.gameStatus !== "playing" || !st.alive) return;
+      const picked = pickWorldTargetAtNdc(ndcX, ndcY);
+      if (picked) {
+        aimAtWorldPoint(picked.point, picked.hitKind);
+      }
+    },
+  });
 
   function triggerTalkingTankQuip(peerId, kind = "fire") {
     if (!store.getState().talkingTanks) return;
@@ -1431,15 +1619,15 @@ export function createObliterateArena({
     lastShotTimeMs = now;
     const { velocity, angle, heading } = st.weaponConfig;
     const cappedVel = Math.min(velocity, st.getMaxVelocityCap());
-    const basis = computeCameraTangentBasis(localPos, camera, topology);
     const dir = computeLaunchDirection(
       [localPos.x, localPos.y, localPos.z],
       angle,
       heading,
-      basis,
+      null,
       topology,
     );
     updateBarrelAndAimArc();
+    clearAimTargetMarker();
     const homing = st.consumeHeatGuidance();
     st.consumeWeaponAmmo(weapon.id);
     st.incrementShots();
@@ -1646,29 +1834,54 @@ export function createObliterateArena({
   function updateLocalTank(dt) {
     const st = store.getState();
     if (!localTank || st.gameStatus !== "playing" || !st.alive) return;
-    const keys = keysRef.current;
+    const keys = keysRef.current || {};
     const basis = computeCameraTangentBasis(localPos, camera, topology);
     const move = new THREE.Vector3();
-    if (st.canMove() && (initialFiringMode !== FIRING_MODES.TURN_BASED ||
-        !activeTurnId || activeTurnId === multiplayer.selfId || getTurnParticipants().length <= 1)) {
-      if (keys.w) move.add(basis.screenUp);
-      if (keys.s) move.sub(basis.screenUp);
-      if (keys.a) move.sub(basis.screenRight);
-      if (keys.d) move.add(basis.screenRight);
+    const canDrive =
+      st.canMove() &&
+      (initialFiringMode !== FIRING_MODES.TURN_BASED ||
+        !activeTurnId ||
+        activeTurnId === multiplayer.selfId ||
+        getTurnParticipants().length <= 1);
+    if (canDrive) {
+      const forwardInput = clamp(
+        (keys.w ? 1 : 0) - (keys.s ? 1 : 0) + (Number(keys.analogY) || 0),
+        -1,
+        1,
+      );
+      const rightInput = clamp(
+        (keys.d ? 1 : 0) - (keys.a ? 1 : 0) + (Number(keys.analogX) || 0),
+        -1,
+        1,
+      );
+      if (Math.abs(forwardInput) > 1e-3) move.addScaledVector(basis.screenUp, forwardInput);
+      if (Math.abs(rightInput) > 1e-3) move.addScaledVector(basis.screenRight, rightInput);
+      if (move.lengthSq() > 1) move.normalize();
     }
 
     localTank = physics.stepTank(localTank, dt, {
-      drive: move.normalize().toArray(),
+      drive: move.toArray(),
       hasChute: st.getAccessoryCount("parachute") > 0,
     });
     localPos.fromArray(localTank.position);
     if (localTank.distance > 0) {
       st.consumeFuel(localTank.distance * 1.15);
-      if (topology === "terrain") localYaw = Math.atan2(move.x, move.z);
-      else {
-        const camDist = clamp(camera.position.length(), 36, controls.maxDistance);
-        camera.position.lerp(localPos.clone().normalize().multiplyScalar(camDist), dt * 3.8);
-        camera.lookAt(0, 0, 0);
+      if (topology === "terrain") {
+        localYaw = Math.atan2(move.x, move.z);
+      } else {
+        const frame = getWorldTangentFrame([localPos.x, localPos.y, localPos.z], topology);
+        const fNorth = move.x * frame.north[0] + move.y * frame.north[1] + move.z * frame.north[2];
+        const fEast = move.x * frame.east[0] + move.y * frame.east[1] + move.z * frame.east[2];
+        if (Math.hypot(fNorth, fEast) > 1e-3) {
+          localYaw = Math.atan2(fEast, fNorth);
+        }
+        if (!userControlsActive && !pointerOrbiting) {
+          const camDist = clamp(camera.position.length(), controls.minDistance, controls.maxDistance);
+          prevCamPos.copy(camera.position);
+          camera.position.lerp(localPos.clone().normalize().multiplyScalar(camDist), clamp(dt * 3.8, 0.02, 0.25));
+          parallelTransportCameraUp(camera, prevCamPos, camera.position);
+          camera.lookAt(0, 0, 0);
+        }
       }
     }
     if (localTank.usedChute) st.consumeParachute();
@@ -1685,7 +1898,7 @@ export function createObliterateArena({
     }
 
     localVisual.group.position.copy(localPos);
-    orientMeshOnWorld(localVisual.group, localPos, topology, camera, localYaw);
+    orientMeshOnWorld(localVisual.group, localPos, topology, null, localYaw);
     localVisual.setShieldVisual(st.shieldType, st.shieldHp);
     localVisual.updateNameplate(st.callsign, st.hp, st.shieldHp, st.maxShieldHp);
   }
@@ -2121,19 +2334,26 @@ export function createObliterateArena({
 
       syncDynamicCombatVisuals(dt, timeSec, viewFrameBundle);
 
-      // Action Follow-Cam when a projectile is soaring!
+      // Action Follow-Cam when a projectile is soaring (never fight active user drag)
       const projs = physics.getProjectiles();
-      if (followCamEnabled && projs.length > 0) {
+      if (followCamEnabled && projs.length > 0 && !userControlsActive && !pointerOrbiting) {
         const lead = projs[0];
         if (topology === "terrain") {
           tmpVec.set(lead.pos[0], Math.max(2, lead.pos[1]), lead.pos[2]);
           controls.target.lerp(tmpVec, clamp(dt * 3.5, 0.04, 0.16));
         } else {
-          const camDist = clamp(camera.position.length(), 44, 96);
+          const camDist = clamp(camera.position.length(), controls.minDistance, controls.maxDistance);
+          prevCamPos.copy(camera.position);
           tmpVec.set(lead.pos[0], lead.pos[1], lead.pos[2]).normalize().multiplyScalar(camDist);
           camera.position.lerp(tmpVec, clamp(dt * 2.2, 0.02, 0.1));
+          parallelTransportCameraUp(camera, prevCamPos, camera.position);
           camera.lookAt(0, 0, 0);
         }
+      }
+
+      if (aimTargetMarker.visible) {
+        const pulse = 1 + Math.sin(timeSec * 6.5) * 0.12;
+        aimTargetMarker.scale.set(pulse, pulse, 1);
       }
 
       // Apply micro impact camera shake
@@ -2282,6 +2502,55 @@ export function createObliterateArena({
     }
   })();
 
+  function zoomCamera(scaleFactor = 1.0) {
+    const f = clamp(Number(scaleFactor) || 1.0, 0.5, 2.0);
+    if (topology === "terrain") {
+      const offset = camera.position.clone().sub(controls.target);
+      const nextLen = clamp(offset.length() * f, controls.minDistance, controls.maxDistance);
+      camera.position.copy(controls.target).add(offset.normalize().multiplyScalar(nextLen));
+    } else {
+      const nextLen = clamp(camera.position.length() * f, controls.minDistance, controls.maxDistance);
+      camera.position.setLength(nextLen);
+    }
+    controls.update();
+    camera.updateMatrixWorld(true);
+    return camera.position.length();
+  }
+
+  function getScreenPointForTarget(angleOffsetRad = 0.42) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    camera.updateMatrixWorld(true);
+    // Choose a clearly visible surface point offset across the front hemisphere from the local tank
+    const camDir = camera.position.clone().normalize();
+    const basis = computeCameraTangentBasis(localPos, camera, topology);
+    const sampleDir =
+      topology === "terrain"
+        ? null
+        : camDir
+            .clone()
+            .addScaledVector(basis.screenRight, Math.sin(angleOffsetRad))
+            .addScaledVector(basis.screenUp, 0.18)
+            .normalize();
+    let worldPoint;
+    if (topology === "terrain") {
+      const tx = clamp(localPos.x + 14, -TERRAIN_HALF_SPAN_M * 0.7, TERRAIN_HALF_SPAN_M * 0.7);
+      const tz = clamp(localPos.z - 10, -TERRAIN_HALF_SPAN_M * 0.7, TERRAIN_HALF_SPAN_M * 0.7);
+      const surf = physics.sampleTerrainAtXZ(tx, tz, { includeBuildings: true });
+      worldPoint = new THREE.Vector3(tx, surf.surfaceY, tz);
+    } else {
+      const surf = physics.sampleSurfaceAtDirection([sampleDir.x, sampleDir.y, sampleDir.z], { includeBuildings: false });
+      worldPoint = sampleDir.clone().multiplyScalar(surf.groundRadius ?? surf.radius);
+    }
+    const projected = worldPoint.clone().project(camera);
+    if (projected.z < -1 || projected.z > 1) return null;
+    return {
+      clientX: rect.left + ((projected.x + 1) * 0.5) * rect.width,
+      clientY: rect.top + ((1 - projected.y) * 0.5) * rect.height,
+      worldPoint: [worldPoint.x, worldPoint.y, worldPoint.z],
+    };
+  }
+
   // Debug & E2E inspection hook
   if (typeof window !== "undefined") {
     const debugHandle = {
@@ -2315,6 +2584,26 @@ export function createObliterateArena({
         fromUlgmb01: Boolean(materialProfile?.fromUlgmb01),
         bankSha256: materialProfile?.bankSha256Hex || null,
       }),
+      getAimState: () => {
+        const st = store.getState();
+        return {
+          weaponId: st.currentWeapon,
+          weaponConfig: { ...st.weaponConfig },
+          maxVelocityCap: st.getMaxVelocityCap(),
+          lastAimTarget: lastAimTarget ? { ...lastAimTarget } : null,
+          landingPos: lastLandingPos ? [...lastLandingPos] : null,
+          arcPointsCount: lastArcPointsCount,
+          cameraPos: [camera.position.x, camera.position.y, camera.position.z],
+          cameraUp: [camera.up.x, camera.up.y, camera.up.z],
+          cameraDist: camera.position.length(),
+          followCam: followCamEnabled,
+          shots: st.shots,
+          localPos: [localPos.x, localPos.y, localPos.z],
+        };
+      },
+      aimAtWorldPoint: (pt) => aimAtWorldPoint(pt, "debug"),
+      getScreenPointForTarget: (offsetRad) => getScreenPointForTarget(offsetRad),
+      zoomCamera: (factor) => zoomCamera(factor),
       fireWeapon: () => fireLocalWeapon(),
       setAim: ({ velocity, angle, heading } = {}) => {
         const st = store.getState();
@@ -2384,11 +2673,15 @@ export function createObliterateArena({
     focusLocalTank: () => {
       if (topology === "terrain") {
         controls.target.copy(localPos);
+        controls.update();
       } else {
-        camera.position.copy(localPos.clone().normalize().multiplyScalar(defaultDistance()));
-        camera.lookAt(0, 0, 0);
+        frameCameraOverSpherePoint(localPos, defaultDistance(), true);
+        controls.update();
       }
     },
+    zoomCamera,
+    aimAtWorldPoint,
+    clearAimTargetMarker,
     sendChatMessage: (text) => multiplayer.sendChatMessage(text),
     getMultiplayer: () => multiplayer,
     getPhysics: () => physics,
@@ -2396,6 +2689,9 @@ export function createObliterateArena({
       disposed = true;
       if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
+      controls.removeEventListener("start", handleControlsStart);
+      controls.removeEventListener("end", handleControlsEnd);
+      pointerController.dispose();
       for (const vis of buildingVisuals.values()) {
         scene.remove(vis.group);
         vis.dispose?.();

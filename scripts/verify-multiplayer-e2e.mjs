@@ -203,8 +203,117 @@ async function run() {
       }
     }
 
-    const spherePage = await context.newPage();
-    await spherePage.setViewportSize({ width: 390, height: 844 });
+    // 2d. Desktop controls verification: click-to-aim (without firing), drag-to-orbit stability,
+    // wheel zoom, keyboard aim + focus-safe deliberate fire, and hold-to-drive release!
+    const targetScreen = await page1.evaluate(() =>
+      window.__goBallisticDebug?.getScreenPointForTarget?.(0.42),
+    );
+    if (!targetScreen) {
+      throw new Error("Could not project a visible battlefield target point on Tab 1");
+    }
+    const beforeClickAim = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
+    await page1.mouse.click(targetScreen.clientX, targetScreen.clientY);
+    const afterClickAim = await waitForCondition(
+      () =>
+        page1.evaluate(() => {
+          const a = window.__goBallisticDebug?.getAimState?.();
+          return a && a.lastAimTarget ? a : null;
+        }),
+      5_000,
+      "Tab 1 click-to-aim lock",
+    );
+    if (afterClickAim.shots !== beforeClickAim.shots) {
+      throw new Error(`Click-to-aim must not fire automatically (before=${beforeClickAim.shots}, after=${afterClickAim.shots})`);
+    }
+    if (afterClickAim.weaponConfig.velocity > afterClickAim.maxVelocityCap) {
+      throw new Error(`Click-to-aim exceeded maxVelocityCap: ${JSON.stringify(afterClickAim)}`);
+    }
+
+    // Drag to orbit must move the camera without shifting world-stable aim or triggering a tap/shot
+    const camBeforeDrag = afterClickAim.cameraPos;
+    const aimBeforeDrag = { ...afterClickAim.weaponConfig };
+    await page1.mouse.move(640, 400);
+    await page1.mouse.down();
+    await page1.mouse.move(740, 350, { steps: 8 });
+    await page1.mouse.up();
+    await page1.waitForTimeout(160);
+    const afterDrag = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
+    const camDelta = Math.hypot(
+      afterDrag.cameraPos[0] - camBeforeDrag[0],
+      afterDrag.cameraPos[1] - camBeforeDrag[1],
+      afterDrag.cameraPos[2] - camBeforeDrag[2],
+    );
+    if (camDelta < 1.0) {
+      throw new Error(`Expected mouse drag to orbit camera, delta=${camDelta}`);
+    }
+    if (
+      afterDrag.weaponConfig.heading !== aimBeforeDrag.heading ||
+      afterDrag.weaponConfig.angle !== aimBeforeDrag.angle ||
+      afterDrag.weaponConfig.velocity !== aimBeforeDrag.velocity ||
+      afterDrag.shots !== beforeClickAim.shots
+    ) {
+      throw new Error(`Drag-to-orbit altered aimed controls or fired: before=${JSON.stringify(aimBeforeDrag)}, after=${JSON.stringify(afterDrag.weaponConfig)}`);
+    }
+
+    // Wheel zoom must change camera distance cleanly
+    const distBeforeWheel = afterDrag.cameraDist;
+    await page1.mouse.move(640, 400);
+    await page1.mouse.wheel(0, -320);
+    await page1.waitForTimeout(180);
+    const afterWheel = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
+    if (Math.abs(afterWheel.cameraDist - distBeforeWheel) < 0.5) {
+      throw new Error(`Expected mouse wheel to zoom camera (before=${distBeforeWheel}, after=${afterWheel.cameraDist})`);
+    }
+
+    // Keyboard fine/normal aim + hold-to-drive & release stop + focus-safe Space
+    const hBeforeKey = afterWheel.weaponConfig.heading;
+    await page1.keyboard.press("ArrowRight");
+    await page1.keyboard.press("Shift+ArrowRight");
+    const afterArrow = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
+    if (afterArrow.weaponConfig.heading !== (hBeforeKey + 6) % 360) {
+      throw new Error(`Expected ArrowRight + Shift+ArrowRight to advance heading by 6 deg: before=${hBeforeKey}, after=${afterArrow.weaponConfig.heading}`);
+    }
+
+    const posBeforeDrive = afterArrow.localPos;
+    await page1.keyboard.down("KeyW");
+    await page1.waitForTimeout(320);
+    await page1.keyboard.up("KeyW");
+    await page1.waitForTimeout(120);
+    const posAfterRelease1 = (await page1.evaluate(() => window.__goBallisticDebug.getAimState())).localPos;
+    await page1.waitForTimeout(320);
+    const posAfterRelease2 = (await page1.evaluate(() => window.__goBallisticDebug.getAimState())).localPos;
+    const driveMoved = Math.hypot(
+      posAfterRelease1[0] - posBeforeDrive[0],
+      posAfterRelease1[1] - posBeforeDrive[1],
+      posAfterRelease1[2] - posBeforeDrive[2],
+    );
+    const postReleaseDrift = Math.hypot(
+      posAfterRelease2[0] - posAfterRelease1[0],
+      posAfterRelease2[1] - posAfterRelease1[1],
+      posAfterRelease2[2] - posAfterRelease1[2],
+    );
+    if (driveMoved < 0.15) {
+      throw new Error(`Expected holding W to drive tank, moved=${driveMoved}`);
+    }
+    if (postReleaseDrift > 0.25) {
+      throw new Error(`Expected tank to stop after releasing W, postReleaseDrift=${postReleaseDrift}`);
+    }
+
+    // Pressing Space while focused on a non-fire HUD button must not fire accidentally
+    await page1.getByRole("button", { name: "Center" }).focus();
+    await page1.keyboard.press("Space");
+    await page1.waitForTimeout(100);
+    const shotsAfterBtnSpace = (await page1.evaluate(() => window.__goBallisticDebug.getAimState())).shots;
+    if (shotsAfterBtnSpace !== beforeClickAim.shots) {
+      throw new Error(`Pressing Space on focused Center button must not fire (shots=${shotsAfterBtnSpace})`);
+    }
+
+    const phoneContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const spherePage = await phoneContext.newPage();
     spherePage.on("pageerror", (err) => pageErrors.push(`sphere pageerror: ${err.message}`));
     await spherePage.goto(`${baseUrl}?room=SPHERE-CHECK&planet=obsidian-iron&mode=solo&e2e=1`, {
       waitUntil: "domcontentloaded",
@@ -223,7 +332,7 @@ async function run() {
         throw new Error(`Spherical building misaligned or broken at spawn: ${JSON.stringify(b)}`);
       }
     }
-    // Check a loaded, shielded phone layout before leaving the arena.
+    // Check a loaded, shielded phone layout before testing touch gestures.
     await spherePage.evaluate(() => window.__goBallisticDebug.activateShield("energy-shield"));
     await spherePage.locator(".hud-bar-group:nth-child(3)").waitFor({ timeout: 5000 });
     await spherePage.evaluate(async () => {
@@ -244,12 +353,65 @@ async function run() {
         }
       });
     });
+
+    // Phone touch tap-to-aim (deliberate preview without firing) + analog stick hold/release
+    const phoneTarget = await spherePage.evaluate(() =>
+      window.__goBallisticDebug?.getScreenPointForTarget?.(0.35),
+    );
+    if (!phoneTarget) {
+      throw new Error("Could not project target point on 390x844 phone viewport");
+    }
+    await spherePage.touchscreen.tap(phoneTarget.clientX, phoneTarget.clientY);
+    const phoneAim = await waitForCondition(
+      () =>
+        spherePage.evaluate(() => {
+          const a = window.__goBallisticDebug?.getAimState?.();
+          return a && a.lastAimTarget ? a : null;
+        }),
+      5_000,
+      "Phone touch tap-to-aim lock",
+    );
+    if (phoneAim.shots !== 0) {
+      throw new Error(`Phone tap-to-aim must not fire automatically (shots=${phoneAim.shots})`);
+    }
+    // Hold-and-drag analog joystick on phone via pointer events, then release
+    const stickBox = await spherePage.locator('[data-testid="hud-joystick"]').boundingBox();
+    const phonePosBeforeStick = phoneAim.localPos;
+    const sx = stickBox.x + stickBox.width / 2;
+    const sy = stickBox.y + stickBox.height / 2;
+    await spherePage.mouse.move(sx, sy);
+    await spherePage.mouse.down();
+    await spherePage.mouse.move(sx + 28, sy - 20, { steps: 4 });
+    await spherePage.waitForTimeout(280);
+    await spherePage.mouse.up();
+    await spherePage.waitForTimeout(140);
+    const phonePosAfter1 = (await spherePage.evaluate(() => window.__goBallisticDebug.getAimState())).localPos;
+    await spherePage.waitForTimeout(280);
+    const phonePosAfter2 = (await spherePage.evaluate(() => window.__goBallisticDebug.getAimState())).localPos;
+    const phoneMoved = Math.hypot(
+      phonePosAfter1[0] - phonePosBeforeStick[0],
+      phonePosAfter1[1] - phonePosBeforeStick[1],
+      phonePosAfter1[2] - phonePosBeforeStick[2],
+    );
+    const phoneDrift = Math.hypot(
+      phonePosAfter2[0] - phonePosAfter1[0],
+      phonePosAfter2[1] - phonePosAfter1[1],
+      phonePosAfter2[2] - phonePosAfter1[2],
+    );
+    if (phoneMoved < 0.1) {
+      throw new Error(`Expected phone joystick hold-drag to move tank, moved=${phoneMoved}`);
+    }
+    if (phoneDrift > 0.25) {
+      throw new Error(`Expected phone joystick release to stop tank, drift=${phoneDrift}`);
+    }
+
     await spherePage.getByRole("button", { name: "Pause", exact: true }).click();
     await spherePage.getByRole("button", { name: "Main Menu" }).click();
     await spherePage.locator(".menu-title img").evaluate((logo) => logo.decode());
     await spherePage.getByRole("button", { name: /Multiplayer War/i }).click();
     await spherePage.locator(".mp-lobby-card").waitFor({ state: "visible" });
     await spherePage.close();
+    await phoneContext.close();
 
     // 3. Buy a Baby Nuke in economy, activate Energy Shield, and fire into Neo-Metropolis!
     const boughtAndFired = await page1.evaluate(() => {
