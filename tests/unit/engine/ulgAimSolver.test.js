@@ -107,7 +107,7 @@ describe("ULG aim solver and arena input controller", () => {
     engine.setWind([0, 0, 0]);
     const spawn = engine.getSpawnForSlot(0, 8);
     // Target on the opposite hemisphere cannot be reached at 42% capped velocity
-    const farPoint = spawn.normal.map((v) => -v * 20);
+    const farPoint = spawn.normal.map((v) => -v * 44);
     const sol = solveUlgAimForTarget({
       engine,
       origin: spawn.position,

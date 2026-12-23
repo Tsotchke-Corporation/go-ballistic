@@ -118,6 +118,13 @@ export function createOrbitalSky(renderer, preset, field, spawnNormal, size = 51
 
 export const SUN_DIRECTION = new THREE.Vector3(42, 56, 36).normalize();
 export const MAX_WAVES = 6;
+export const MAX_VENTS = 6;
+
+/** Broken ground: brown soil on the living worlds, the crust itself elsewhere. */
+export function soilColor(preset) {
+  const earth = { city: 0x6e5a45, alpine: 0x645848 }[preset.biome];
+  return earth ? new THREE.Color(earth) : new THREE.Color(preset.baseColorHex).lerp(new THREE.Color(preset.rimColorHex), 0.35);
+}
 
 /** Uniforms shared by crust, sea and clouds so one shock moves all three. */
 export function createWorldUniforms(noiseField, thermal, preset) {
@@ -133,10 +140,13 @@ export function createWorldUniforms(noiseField, thermal, preset) {
     // xyz position, radius in w. power: strength left in the front.
     waves: { value: Array.from({ length: MAX_WAVES }, () => new THREE.Vector4()) },
     power: { value: new Float32Array(MAX_WAVES) },
+    // xyz direction, base radius in w. State: activity, pressure, vent share, brine.
+    vents: { value: Array.from({ length: MAX_VENTS }, () => new THREE.Vector4(0, 1, 0, 0.001)) },
+    ventState: { value: Array.from({ length: MAX_VENTS }, () => new THREE.Vector4()) },
   };
 }
 
-const waveGLSL = /* glsl */ `
+export const waveGLSL = /* glsl */ `
   uniform vec4 waves[${MAX_WAVES}];
   uniform float power[${MAX_WAVES}];
   // x: height of the passing front, yzw: direction it pushes.
@@ -197,9 +207,9 @@ const biomeGLSL = /* glsl */ `
   // Gnomonic cube coordinates in meters. Neighboring faces agree on their edge.
   vec2 blockUv(vec3 n) {
     vec3 a = abs(n);
-    if (a.x > a.y && a.x > a.z) return n.yz / a.x * 20.;
-    if (a.y > a.z) return n.xz / a.y * 20.;
-    return n.xy / a.z * 20.;
+    if (a.x > a.y && a.x > a.z) return n.yz / a.x * 44.;
+    if (a.y > a.z) return n.xz / a.y * 44.;
+    return n.xy / a.z * 44.;
   }
   float dice(vec2 c) { return texture2D(field, (mod(c, 251.) + .5) / 256.).r; }
   float lineAt(float x, float w) { return 1. - smoothstep(w, w + .035, abs(x)); }
@@ -259,14 +269,36 @@ const biomeGLSL = /* glsl */ `
       vec2 win = fract(inLot * 5.) - .5;
       glow += mix(vec3(.2, .8, 1.), vec3(1., .66, .3), step(.5, dice(lot + 71.))) * roof * (1. - park)
         * step(.72, dice(floor(inLot * 5.) + lot * 7. + cell * 3.)) * step(max(abs(win.x), abs(win.y)), .3) * .5;
-      col = mix(col, vec3(.20, .23, .27) * (.6 + fine * .8), cliff);
+      // Outside the districts: meadows, tilled fields with hedges, woods, and
+      // a few country roads that join the towns.
+      float rural = smoothstep(.62, .38, vCover.x + (fine - .5) * .25);
+      vec2 plot = floor(uv / 6. + (big - .5) * .7), inPlot = fract(uv / 6. + (big - .5) * .7) - .5;
+      float crop = dice(plot + 17.);
+      vec3 meadow = mix(vec3(.055, .125, .035), vec3(.20, .215, .07), big * .6 + fine * .45);
+      float rows = .5 + .5 * sin((crop > .5 ? uv.x : uv.y) * 15.);
+      vec3 field = mix(mix(vec3(.26, .20, .07), vec3(.12, .17, .04), step(.45, crop)), vec3(.15, .095, .055), step(.8, crop)) * (.72 + rows * .4);
+      float farm = step(.58, dice(plot + 5.)) * (1. - smoothstep(.1, .35, vCover.y)) * (1. - vCover.z);
+      float hedge = smoothstep(.455, .485, max(abs(inPlot.x), abs(inPlot.y)));
+      vec3 land = mix(meadow, mix(field, vec3(.03, .07, .025), hedge), farm);
+      land = mix(land, vec3(.028, .058, .02) * (.6 + fine), smoothstep(.15, .7, vCover.y) * .85);
+      land = mix(land, vec3(.05, .13, .04) * (.6 + fine), vCover.z * .6);
+      vec2 wide = abs(fract(uv / 12. + .5) - .5) * 12.;
+      float road = max(lineAt(wide.x, .26), lineAt(wide.y, .26)) * (1. - smoothstep(.45, .8, vCover.z));
+      land = mix(land, vec3(.085, .08, .075) * (.8 + fine * .4), road);
+      col = mix(col, land, rural);
+      rough = mix(rough, .93, rural);
+      glow *= 1. - rural;
+      col = mix(col, vec3(.21, .20, .185) * (.55 + fine * .8), cliff);
       glow *= 1. - cliff;
     #elif BIOME == 1
       vec3 grass = mix(vec3(.045, .105, .035), vec3(.17, .19, .06), big);
       vec3 stone = mix(vec3(.13, .125, .12), vec3(.32, .30, .28), fine);
       stone *= .8 + .4 * sin(alt * 9. + big * 7.);
-      float snow = smoothstep(1.9, 2.5, alt + big * .9 - cliff * 1.5);
-      col = mix(grass * (.7 + fine * .7), stone, clamp(cliff * 1.7 + smoothstep(1.3, 2., alt) * .6, 0., 1.));
+      float snow = smoothstep(3.4, 4.6, alt + big * 2. - cliff * 1.9);
+      grass = mix(grass, vec3(.022, .05, .022), smoothstep(.15, .7, vCover.y) * .8);
+      // Alpine flowers.
+      grass += vec3(.35, .22, .30) * smoothstep(.93, 1., dice(floor(blockUv(n) * 5.))) * step(.55, big) * smoothstep(.3, .12, length(fract(blockUv(n) * 5.) - .5));
+      col = mix(grass * (.7 + fine * .7), stone, clamp(cliff * 1.7 + smoothstep(2.2, 3.8, alt) * .6, 0., 1.));
       col = mix(col, vec3(.47, .53, .62) * (.8 + fine * .3), snow);
       rough = mix(.94, .55, snow);
     #elif BIOME == 2
@@ -329,27 +361,65 @@ export function createCrustMaterial(preset, shared, { bump = true } = {}) {
     shader.vertexShader = `
       attribute vec4 heat;
       attribute vec2 form;
+      attribute vec3 cover;
+      attribute vec4 plate;
+      varying vec4 vPlate;
+      varying vec3 vCover;
       varying vec3 crustPos, crustNormal;
       varying vec4 vHeat;
       varying vec2 vForm;
     ` + shader.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>
-      crustPos = position; crustNormal = normal; vHeat = heat; vForm = form;`);
+      crustPos = position; crustNormal = normal; vHeat = heat; vForm = form; vCover = cover; vPlate = plate;`);
     shader.fragmentShader = `
       uniform vec3 air;
       uniform float shore, simTime, cooling, ambientK, time;
       varying vec3 crustPos, crustNormal;
       varying vec4 vHeat;
       varying vec2 vForm;
+      varying vec3 vCover;
+      varying vec4 vPlate;
+      uniform vec4 vents[6], ventState[6];
       vec3 crustGlow; float crustRough; float crustMetal; vec3 crustRadial;
     ` + noiseGLSL + thermalGLSL + waveGLSL + biomeGLSL + shader.fragmentShader
       .replace("#include <map_fragment>", /* glsl */ `
         crustRadial = normalize(crustPos);
         vec3 face = normalize(crustNormal);
         float cliff = smoothstep(.10, .34, 1. - dot(face, crustRadial));
-        float alt = length(crustPos) - 20.;
+        float alt = length(crustPos) - 44.;
         vec3 col = vec3(.3);
         crustRough = .85; crustMetal = .04; crustGlow = vec3(0.);
         ground(crustPos, crustRadial, cliff, alt - vForm.x, col, crustRough, crustMetal, crustGlow);
+        // Volcano flanks: ash, and lava that runs downhill while the vent is live.
+        if (vPlate.z > .001) {
+          float flank = smoothstep(.0, .2, vPlate.z + (cloud(crustPos * .8) - .5) * .12), icy = ventState[0].w;
+          vec3 ash = mix(vec3(.030, .027, .028), vec3(.115, .09, .082), cloud(crustPos * 2.2));
+          col = mix(col, mix(ash, vec3(.42, .56, .65) * (.7 + cloud(crustPos * 2.2) * .7), icy), flank * mix(.93, .8, icy));
+          crustRough = mix(crustRough, mix(.93, .35, icy), flank);
+          crustGlow *= 1. - flank;
+          crustMetal *= 1. - flank;
+          for (int i = 0; i < 6; i++) {
+            float c = dot(crustRadial, vents[i].xyz);
+            float t = sqrt(max(0., 2. - 2. * c)) * 44. / vents[i].w;
+            if (t > 1.) continue;
+            vec4 st = ventState[i];
+            vec3 spoke = normalize(crustRadial - vents[i].xyz * c + vec3(1e-5, 0., 0.));
+            float path = cloud(spoke * 3.4 + vents[i].xyz * (t * 1.7 + float(i) * 7.));
+            float crawl = grain(spoke * 9. + vents[i].xyz * (t * 9. - time * .35));
+            // A quiet volcano only shows narrow, cooling veins.
+            float river = smoothstep(.1, 0., abs(path - .5) - .008 - st.x * .055 + t * .03) * smoothstep(.32 + st.x * .62, .1, t);
+            float pool = smoothstep(st.z * .95, st.z * .5, t);
+            float live = max(river * (.3 + st.x * .85), pool * (.35 + st.y * .35 + st.x));
+            crustGlow += mix(planck(950. + crawl * 700. + live * 700.) * 1.5, vec3(.05, .5, .75) * (.3 + crawl * .7), icy) * live;
+            col *= 1. - .75 * clamp(river, 0., 1.);
+          }
+        }
+        // Where plates part, the floor cracks open over whatever is below.
+        float rift = vPlate.x, gash = cloud(crustPos * .9 + 40.);
+        float fault = smoothstep(.07, 0., abs(gash - .5) + (1. - rift) * .16) * smoothstep(.35, .8, rift) * (1. - vCover.z);
+        col *= 1. - smoothstep(.2, .9, rift) * .35;
+        #if BIOME != 6
+          crustGlow += mix(planck(850. + fault * 900.) * .9, vec3(.03, .42, .62), BIOME == 4 ? 1. : 0.) * fault * (.8 + .2 * sin(time * .7 + gash * 40.));
+        #endif
         // Dug or heaped ground shows broken bedrock instead of the surface.
         float broken = smoothstep(.10, .55, abs(vForm.x));
         float rubble = cloud(crustPos * 2.6);
@@ -361,6 +431,9 @@ export function createCrustMaterial(preset, shared, { bump = true } = {}) {
         float soot = clamp(vHeat.z * (.75 + rubble * .6), 0., 1.);
         col = mix(col, vec3(.012, .011, .011), soot * .82);
         crustGlow *= 1. - soot;
+        // Damp gravel along the water.
+        col = mix(col, col * .6 + vec3(.035, .032, .026), smoothstep(.72, .98, vCover.z) * .8);
+        crustRough = mix(crustRough, .4, smoothstep(.8, 1., vCover.z));
         // Melt skins over from its cool edges. Cracks stay hot the longest.
         float left = max(.04, exp(-cooling * max(0., simTime - vHeat.w)));
         float kelvin = ambientK + vHeat.x * left;
@@ -369,7 +442,7 @@ export function createCrustMaterial(preset, shared, { bump = true } = {}) {
         float open = smoothstep(.55, 1., left * (.65 + vHeat.y * .6) + skin * .25);
         crustGlow += planck(min(kelvin, 6500.)) * mix(crack * .8 + .05, 1., open) * smoothstep(.02, .25, vHeat.y) * .75;
         crustRough = mix(crustRough, .38, vHeat.y * open);
-        float coast = 1. - smoothstep(0., .30, alt + 20. - shore);
+        float coast = 1. - smoothstep(0., .30, alt + 44. - shore);
         col = mix(col, col * .45 + vec3(.05, .045, .035), coast * .7);
         crustRough = mix(crustRough, .35, coast);
         col *= 1. - vForm.y * .45;

@@ -1,3 +1,4 @@
+import { FUEL_MAX, FUEL_START } from "../../constants/gameplay.js";
 import { create } from "zustand";
 import { TANK_PALETTE, generateRoomCode } from "../../net/ObliterateMultiplayer.js";
 import {
@@ -90,8 +91,8 @@ export const useGameStore = create((set, get) => ({
   parachuteOpen: false,
   alive: true,
   respawnCountdownS: 0,
-  fuel: 100,
-  maxFuel: 100,
+  fuel: FUEL_START,
+  maxFuel: FUEL_MAX,
 
   // Weapon configuration
   currentWeapon: "baby-missile",
@@ -277,7 +278,7 @@ export const useGameStore = create((set, get) => ({
     if (count <= 0) return false;
     const spec = getAccessoryById("fuel-tank");
     set({
-      fuel: Math.min(state.maxFuel, state.fuel + (spec?.fuelGain || 60)),
+      fuel: Math.min(state.maxFuel, state.fuel + (spec?.fuelGain || 240)),
       inventory: {
         ...state.inventory,
         accessories: { ...state.inventory.accessories, "fuel-tank": count - 1 },
@@ -515,7 +516,7 @@ export const useGameStore = create((set, get) => ({
         deaths: state.roundNumber > 1 ? state.deaths : 0,
         shots: state.roundNumber > 1 ? state.shots : 0,
         fuelUsed: 0,
-        fuel: 100,
+        fuel: FUEL_START,
         hp: 100,
         alive: true,
         parachuteOpen: false,
@@ -539,7 +540,7 @@ export const useGameStore = create((set, get) => ({
       deaths: 0,
       shots: 0,
       fuelUsed: 0,
-      fuel: 100,
+      fuel: FUEL_START,
       hp: 100,
       shieldType: "none",
       shieldHp: 0,
@@ -564,7 +565,7 @@ export const useGameStore = create((set, get) => ({
       deaths: 0,
       shots: 0,
       fuelUsed: 0,
-      fuel: 100,
+      fuel: FUEL_START,
       hp: 100,
       shieldType: "none",
       shieldHp: 0,

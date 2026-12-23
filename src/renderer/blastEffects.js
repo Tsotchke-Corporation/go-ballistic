@@ -337,6 +337,16 @@ export function createBlastEffects({ scene, thermal, tier, particles }) {
       });
     }
     if (isDirt) return;
+    // Burning gas rolls outward and up, then darkens into the smoke below.
+    for (let i = 0; i < amount * (wet ? 0.3 : 1); i += 1) {
+      const a = Math.random() * 6.283, out = Math.random(), speed = size * (0.5 + Math.random() * 1.5);
+      particles.emit({
+        pos: ring(a, size * 0.3 * out, 0.4 + Math.random() * size * 0.25).add(base).toArray(),
+        vel: ring(a, speed * out, speed * (1.15 - out * 0.7)).toArray(),
+        life: 0.55 + Math.random() * 0.9, size: size * 0.22, endSize: size * (0.5 + Math.random() * 0.45),
+        tempK: 1900 + Math.random() * 1300, kind: PARTICLE.FIRE, lift: 1.4 + Math.random() * 1.5,
+      });
+    }
     for (let i = 0; i < amount * 1.5; i += 1) {
       const speed = 6 + Math.random() * 7 * Math.sqrt(size);
       particles.emit({

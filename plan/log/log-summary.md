@@ -4,6 +4,16 @@ Concise reverse-chronological record of durable progress, architectural
 decisions, and pivots for **Go Ballistic**. Detailed per-branch histories live
 under `plan/log/detail/`.
 
+## 2026-12-22 — Living planets (`feature/living-planets`)
+
+- Planets grew from 20 m to 44 m radius, with plate tectonics, erupting
+  volcanoes, simulated rivers and lakes, woods that burn, farmland and towns.
+- The gun follows the mouse and left click fires. Fuel is 400 L. Bots lose by
+  broken machinery instead of hit points. Loose and molten debris clings to tanks.
+- Fixed crater debris freezing in the air: the GPU grid did not reach the crust.
+- The renderer is still WebGL. The WebGPU renderer port is open work.
+- Detail log: `plan/log/detail/feature--living-planets.md`.
+
 ## 2026-12-22 — Graphics overhaul, real destruction and tank machinery (`feature/graphics-overhaul`)
 
 - Rebuilt the look of all eight worlds, tanks, buildings, munitions and blasts.

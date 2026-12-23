@@ -7,7 +7,7 @@ describe("ULG orbital motion", () => {
   it("uses the pinned N-body step for both a shell and a falling tank", () => {
     const engine = createUlgPlanetaryEngine({ planetId: "mars-ferrite" });
     engine.setWind([0, 0, 0]);
-    const origin = [0, 0, 45];
+    const origin = [0, 0, PLANET_RADIUS_M + 25];
     const proj = engine.spawnProjectile({ origin, direction: [1, 0, 0], initialSpeedMS: 10 });
     const reference = (pos, vel) => stepNBodyInterleavedReference(
       [...pos, 1, ...vel, 0, 0, 0, 0, 1, 0, 0, 0, 0],
@@ -22,9 +22,9 @@ describe("ULG orbital motion", () => {
 
   it("forecasts the live path with wind, guidance and deflection without advancing the world", () => {
     const engine = createUlgPlanetaryEngine();
-    const players = [{ id: "enemy", position: [6, 30, 3], shieldType: "mag", shieldHp: 50 }];
+    const players = [{ id: "enemy", position: [6, PLANET_RADIUS_M + 10, 3], shieldType: "mag", shieldHp: 50 }];
     engine.setWind([4, 0, -2]);
-    const shot = { origin: [0, 30, 0], direction: [1, 0.2, 0], players, homing: true, velocityPct: 40 };
+    const shot = { origin: [0, PLANET_RADIUS_M + 10, 0], direction: [1, 0.2, 0], players, homing: true, velocityPct: 40 };
     const before = engine.getTelemetry();
     const { points } = engine.predictTrajectory(shot);
     expect(engine.getTelemetry()).toEqual(before);
@@ -40,7 +40,7 @@ describe("ULG orbital motion", () => {
 
   it("terminates the laser preview at the actual ray contact without detonating", () => {
     const engine = createUlgPlanetaryEngine();
-    const shot = { weaponId: "laser", origin: [0, 42, 0], direction: [0, -1, 0] };
+    const shot = { weaponId: "laser", origin: [0, PLANET_RADIUS_M + 22, 0], direction: [0, -1, 0] };
     const preview = engine.predictTrajectory(shot);
     expect(preview.contact).toBe(true);
     expect(engine.getLaserBeams()).toHaveLength(0);
@@ -54,7 +54,7 @@ describe("ULG orbital motion", () => {
       const engine = createUlgPlanetaryEngine({ planetId: "mars-ferrite", targetCount: 0 });
       engine.setWind([0, 0, 0]);
       const shell = engine.spawnProjectile({
-        weaponId, origin: [0, 28, 0], direction: [0.3, -1, 0], initialSpeedMS: 15,
+        weaponId, origin: [0, PLANET_RADIUS_M + 12, 0], direction: [0.3, -1, 0], initialSpeedMS: 15,
       });
       for (let i = 0; i < 120 && shell.alive && !shell.rolling; i++) engine.step(PHYSICS_DT);
       const sliding = weaponId === "roller" ? [shell] : engine.getNapalmPools();

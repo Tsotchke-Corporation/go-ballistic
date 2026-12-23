@@ -203,7 +203,7 @@ async function run() {
       }
     }
 
-    // 2d. Desktop controls verification: click-to-aim (without firing), drag-to-orbit stability,
+    // 2d. Desktop controls verification: the gun follows the mouse (without firing), drag-to-orbit stability,
     // wheel zoom, keyboard aim + focus-safe deliberate fire, and hold-to-drive release!
     const targetScreen = await page1.evaluate(() =>
       window.__goBallisticDebug?.getScreenPointForTarget?.(0.42),
@@ -212,7 +212,7 @@ async function run() {
       throw new Error("Could not project a visible battlefield target point on Tab 1");
     }
     const beforeClickAim = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
-    await page1.mouse.click(targetScreen.clientX, targetScreen.clientY);
+    await page1.mouse.move(targetScreen.clientX, targetScreen.clientY);
     const afterClickAim = await waitForCondition(
       () =>
         page1.evaluate(() => {
@@ -220,21 +220,28 @@ async function run() {
           return a && a.lastAimTarget ? a : null;
         }),
       5_000,
-      "Tab 1 click-to-aim lock",
+      "Tab 1 gun following the mouse",
     );
     if (afterClickAim.shots !== beforeClickAim.shots) {
-      throw new Error(`Click-to-aim must not fire automatically (before=${beforeClickAim.shots}, after=${afterClickAim.shots})`);
+      throw new Error(`Moving the mouse must not fire (before=${beforeClickAim.shots}, after=${afterClickAim.shots})`);
     }
     if (afterClickAim.weaponConfig.velocity > afterClickAim.maxVelocityCap) {
-      throw new Error(`Click-to-aim exceeded maxVelocityCap: ${JSON.stringify(afterClickAim)}`);
+      throw new Error(`Mouse aim exceeded maxVelocityCap: ${JSON.stringify(afterClickAim)}`);
     }
 
-    // Drag to orbit must move the camera without shifting world-stable aim or triggering a tap/shot
-    const camBeforeDrag = afterClickAim.cameraPos;
-    const aimBeforeDrag = { ...afterClickAim.weaponConfig };
-    await page1.mouse.move(640, 400);
+    // Drag to orbit must move the camera without swinging the gun or firing
+    await page1.mouse.move(640, 300);
+    await waitForCondition(() => page1.evaluate((old) => {
+      const now = window.__goBallisticDebug.getAimState().weaponConfig;
+      return ["heading", "angle", "velocity"].some((k) => now[k] !== old[k]);
+    }, afterClickAim.weaponConfig), 8_000, "The gun to follow the mouse to a new point");
+    await page1.waitForTimeout(1200);
+    const beforeDrag = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
+    const camBeforeDrag = beforeDrag.cameraPos;
+    const aimBeforeDrag = { ...beforeDrag.weaponConfig };
     await page1.mouse.down();
-    await page1.mouse.move(740, 350, { steps: 8 });
+    await page1.mouse.move(740, 250, { steps: 8 });
+    const held = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
     await page1.mouse.up();
     await page1.waitForTimeout(160);
     const afterDrag = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
@@ -247,12 +254,12 @@ async function run() {
       throw new Error(`Expected mouse drag to orbit camera, delta=${camDelta}`);
     }
     if (
-      afterDrag.weaponConfig.heading !== aimBeforeDrag.heading ||
-      afterDrag.weaponConfig.angle !== aimBeforeDrag.angle ||
-      afterDrag.weaponConfig.velocity !== aimBeforeDrag.velocity ||
+      held.weaponConfig.heading !== aimBeforeDrag.heading ||
+      held.weaponConfig.angle !== aimBeforeDrag.angle ||
+      held.weaponConfig.velocity !== aimBeforeDrag.velocity ||
       afterDrag.shots !== beforeClickAim.shots
     ) {
-      throw new Error(`Drag-to-orbit altered aimed controls or fired: before=${JSON.stringify(aimBeforeDrag)}, after=${JSON.stringify(afterDrag.weaponConfig)}`);
+      throw new Error(`Drag-to-orbit altered aimed controls or fired: before=${JSON.stringify(aimBeforeDrag)}, after=${JSON.stringify(held.weaponConfig)}`);
     }
 
     // Wheel zoom must change camera distance cleanly
@@ -334,6 +341,14 @@ async function run() {
     await page1.waitForTimeout(150);
     const focusLeft = await page1.evaluate(() => document.activeElement?.tagName);
     if (focusLeft !== "BODY") throw new Error(`A clicked weapon button kept keyboard focus: ${focusLeft}`);
+
+    // Left click fires at the point under the pointer.
+    const beforeClickFire = await page1.evaluate(() => window.__goBallisticDebug.getAimState());
+    await waitForCondition(async () => {
+      await page1.mouse.click(600, 330);
+      await page1.waitForTimeout(120);
+      return (await page1.evaluate(() => window.__goBallisticDebug.getAimState())).shots > beforeClickFire.shots;
+    }, 8_000, "Left click firing");
 
     const phoneContext = await browser.newContext({
       viewport: { width: 390, height: 844 },
@@ -459,6 +474,8 @@ async function run() {
     if (topElement !== "hud") throw new Error(`Something covers the top of the HUD: ${topElement}`);
 
     // 3. Buy a Baby Nuke in economy, activate Energy Shield, and fire into Neo-Metropolis!
+    // The click test left craters, and the reloaded tab received them on joining.
+    const [cratersBefore1, cratersBefore2] = await Promise.all([page1, page2].map((p) => p.evaluate(() => window.__goBallisticDebug.getSnapshot().craterCount)));
     const boughtAndFired = await page1.evaluate(() => {
       const bought = window.__goBallisticDebug.buyWeapon("baby-nuke");
       const shield = window.__goBallisticDebug.activateShield("energy-shield");
@@ -474,19 +491,19 @@ async function run() {
     // 4. Wait for synchronized ULG2 crater impact on BOTH Tab 1 and Tab 2!
     const after1 = await waitForCondition(
       () =>
-        page1.evaluate(() => {
+        page1.evaluate((before) => {
           const s = window.__goBallisticDebug?.getSnapshot?.();
-          return s && s.craterCount >= 1 ? s : null;
-        }),
+          return s && s.craterCount > before ? s : null;
+        }, cratersBefore1),
       15_000,
       "Tab 1 Baby Nuke crater impact",
     );
     const after2 = await waitForCondition(
       () =>
-        page2.evaluate(() => {
+        page2.evaluate((before) => {
           const s = window.__goBallisticDebug?.getSnapshot?.();
-          return s && s.craterCount >= 1 ? s : null;
-        }),
+          return s && s.craterCount > before ? s : null;
+        }, cratersBefore2),
       15_000,
       "Tab 2 synchronized Baby Nuke crater impact",
     );

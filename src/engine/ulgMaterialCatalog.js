@@ -12,6 +12,7 @@
  *  - 5 Deep-Space Orbital Worlds (Obsidian Iron, Ferric Mars, Cryo-Ice Europa, Volcanic Io, Lunar Regolith)
  */
 
+import { PLANET_RADIUS_M } from "./ulgTectonics.js";
 import { OpfsMaterialBank } from "@ulg-core/pkg/opfsMaterialBank.js";
 import { DEFAULT_IRON_ROW } from "@ulg-core/pkg/operators.js";
 import { deriveMieGruneisenShockParams } from "@ulg-src/runtime/material/gruneisenEos.js";
@@ -50,12 +51,12 @@ export const PLANET_PRESETS = Object.freeze({
     skyZenithHex: 0x050816,
     skyHorizonHex: 0x201842,
     atmosphereHex: 0x38bdf8,
-    seaRadius: 19.35,
+    seaRadius: PLANET_RADIUS_M - 1,
     seaColorHex: 0x0c3c66,
     seaEmissiveHex: 0x072442,
     starTintHex: 0xbfe7ff,
-    buildingCount: 24,
-    description: "Miniature cyber-planet wrapped in 24 destructible radial skyscrapers, neon avenues, and twilight harbor seas.",
+    buildingCount: 44,
+    description: "Miniature cyber-planet wrapped in 44 destructible radial skyscrapers, neon avenues, and twilight harbor seas.",
   }),
   "alpine-fortress": Object.freeze({
     id: "alpine-fortress",
@@ -80,12 +81,12 @@ export const PLANET_PRESETS = Object.freeze({
     skyZenithHex: 0x06132b,
     skyHorizonHex: 0x295f91,
     atmosphereHex: 0x64b5f6,
-    seaRadius: 19.45,
+    seaRadius: PLANET_RADIUS_M - 1,
     seaColorHex: 0x0d5c8a,
     seaEmissiveHex: 0x083959,
     starTintHex: 0xffffff,
-    buildingCount: 16,
-    description: "Whole snow-capped alpine globe with 360° jagged ridges, blue fjord oceans, and 16 radial stone citadels.",
+    buildingCount: 30,
+    description: "Whole snow-capped alpine globe with 360° jagged ridges, blue fjord oceans, and 30 radial stone citadels.",
   }),
   "orbital-foundry": Object.freeze({
     id: "orbital-foundry",
@@ -110,13 +111,13 @@ export const PLANET_PRESETS = Object.freeze({
     skyZenithHex: 0x0c0302,
     skyHorizonHex: 0x4d1d0d,
     atmosphereHex: 0xff7043,
-    seaRadius: 19.48,
+    seaRadius: PLANET_RADIUS_M - 0.95,
     seaColorHex: 0xe64a19,
     seaEmissiveHex: 0xff3d00,
     isLavaSea: true,
     starTintHex: 0xffd180,
-    buildingCount: 18,
-    description: "Armored industrial forge-world plated with steel decks over a glowing spherical molten-slag sea & 18 silos.",
+    buildingCount: 32,
+    description: "Armored industrial forge-world plated with steel decks over a glowing spherical molten-slag sea & 32 silos.",
   }),
 
   // === 360° DEEP-SPACE ORBITAL TINY PLANETS ===
@@ -144,8 +145,8 @@ export const PLANET_PRESETS = Object.freeze({
     skyHorizonHex: 0x101c3a,
     atmosphereHex: 0x3b82f6,
     starTintHex: 0xc9dcff,
-    buildingCount: 16,
-    description: "Dense Fe-Ni miniature sphere with tectonic ridges, 16 radial orbital bastions, and incandescent slag craters.",
+    buildingCount: 30,
+    description: "Dense Fe-Ni miniature sphere with tectonic ridges, 30 radial orbital bastions, and incandescent slag craters.",
   }),
   "mars-ferrite": Object.freeze({
     id: "mars-ferrite",
@@ -171,8 +172,8 @@ export const PLANET_PRESETS = Object.freeze({
     skyHorizonHex: 0x451c12,
     atmosphereHex: 0xff6e40,
     starTintHex: 0xffd5c2,
-    buildingCount: 14,
-    description: "Low Martian gravity, dusty jetstreams, canyon mesas, and 14 radial colony spires for soaring orbital shots.",
+    buildingCount: 28,
+    description: "Low Martian gravity, dusty jetstreams, canyon mesas, and 28 radial colony spires for soaring orbital shots.",
   }),
   "europa-ice": Object.freeze({
     id: "europa-ice",
@@ -197,12 +198,12 @@ export const PLANET_PRESETS = Object.freeze({
     skyZenithHex: 0x020710,
     skyHorizonHex: 0x0e2c4a,
     atmosphereHex: 0x45c4ff,
-    seaRadius: 19.12,
+    seaRadius: PLANET_RADIUS_M - 1.1,
     seaColorHex: 0x0284c7,
     seaEmissiveHex: 0x0369a1,
     starTintHex: 0xd6f4ff,
-    buildingCount: 14,
-    description: "Soft H2O cryo-crust over a subsurface ocean with 14 radial research spires and deep crystalline craters.",
+    buildingCount: 28,
+    description: "Soft H2O cryo-crust over a subsurface ocean with 28 radial research spires and deep crystalline craters.",
   }),
   "volcanic-io": Object.freeze({
     id: "volcanic-io",
@@ -227,13 +228,13 @@ export const PLANET_PRESETS = Object.freeze({
     skyZenithHex: 0x0e0302,
     skyHorizonHex: 0x4a1909,
     atmosphereHex: 0xff5722,
-    seaRadius: 19.38,
+    seaRadius: PLANET_RADIUS_M - 1,
     seaColorHex: 0xdd2c00,
     seaEmissiveHex: 0xff3d00,
     isLavaSea: true,
     starTintHex: 0xffccb3,
-    buildingCount: 14,
-    description: "High-gravity volcanic globe laced with glowing magma lakes, basalt calderas, and 14 radial obsidian towers.",
+    buildingCount: 28,
+    description: "High-gravity volcanic globe laced with glowing magma lakes, basalt calderas, and 28 radial obsidian towers.",
   }),
   "lunar-ballast": Object.freeze({
     id: "lunar-ballast",
@@ -259,8 +260,8 @@ export const PLANET_PRESETS = Object.freeze({
     skyHorizonHex: 0x0a0d16,
     atmosphereHex: 0x94a3b8,
     starTintHex: 0xffffff,
-    buildingCount: 14,
-    description: "Pure vacuum (0 wind) and ultra-low gravity with 14 lunar outposts — loop shots completely around the moon!",
+    buildingCount: 28,
+    description: "Pure vacuum (0 wind) and ultra-low gravity with 28 lunar outposts — loop shots completely around the moon!",
   }),
 });
 

@@ -31,8 +31,8 @@ describe('Gameplay Constants', () => {
   });
   
   it('should export fuel constants', () => {
-    expect(gameplay.FUEL_MAX).toBe(100);
-    expect(gameplay.FUEL_START).toBe(100);
+    expect(gameplay.FUEL_MAX).toBe(400);
+    expect(gameplay.FUEL_START).toBe(400);
     expect(gameplay.FUEL_PER_MOVE).toBe(0.1);
     expect(gameplay.FUEL_PER_SHOT).toBe(5);
   });

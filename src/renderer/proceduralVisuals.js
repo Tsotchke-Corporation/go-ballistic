@@ -141,7 +141,7 @@ export function createFresnelAtmosphereMesh(radius, colorHex = 0x38bdf8) {
 }
 
 /**
- * Draw crisp floating tactical nameplate (callsign + live HP & Shield bars).
+ * Draw crisp floating tactical nameplate (callsign and whatever is broken).
  */
 export function createNameplateSprite(callsign, colorHex) {
   const canvas = document.createElement("canvas");
@@ -150,40 +150,32 @@ export function createNameplateSprite(callsign, colorHex) {
   const ctx = canvas.getContext("2d");
   const tex = new THREE.CanvasTexture(canvas);
 
-  const redraw = (name, hp = 100, shieldHp = 0, maxShieldHp = 0) => {
+  const redraw = (name, broken = [], shieldShare = 0) => {
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "rgba(6, 10, 20, 0.84)";
-    ctx.strokeStyle = colorHex;
+    ctx.fillStyle = "rgba(6, 10, 20, 0.72)";
+    ctx.strokeStyle = broken.length ? "#ff8a3c" : colorHex;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.roundRect(8, 6, 240, 62, 10);
+    ctx.roundRect(8, 6, 240, broken.length ? 62 : 38, 10);
     ctx.fill();
     ctx.stroke();
-
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 20px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(String(name || "Pilot").slice(0, 16), 128, 25);
-
-    // HP bar
-    const hpFrac = Math.max(0, Math.min(1, hp / 100));
-    ctx.fillStyle = "rgba(255,255,255,0.16)";
-    ctx.fillRect(24, 42, 208, 10);
-    ctx.fillStyle = hpFrac > 0.45 ? "#00e676" : hpFrac > 0.22 ? "#ffab00" : "#ff1744";
-    ctx.fillRect(24, 42, Math.round(208 * hpFrac), 10);
-
-    // Shield overlay bar
-    if (shieldHp > 0 && maxShieldHp > 0) {
-      const sFrac = Math.max(0, Math.min(1, shieldHp / maxShieldHp));
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 20px system-ui, sans-serif";
+    ctx.fillText(String(name || "Pilot").slice(0, 18), 128, 26);
+    ctx.fillStyle = "#ffb27a";
+    ctx.font = "bold 14px system-ui, sans-serif";
+    ctx.fillText(broken.slice(0, 3).join(" · "), 128, 53);
+    if (shieldShare > 0) {
       ctx.fillStyle = "#00e5ff";
-      ctx.fillRect(24, 55, Math.round(208 * sFrac), 6);
+      ctx.fillRect(24, 10, Math.round(208 * Math.min(1, shieldShare)), 3);
     }
     tex.needsUpdate = true;
   };
 
-  redraw(callsign, 100, 0, 0);
+  redraw(callsign);
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(5.4, 1.6, 1);

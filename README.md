@@ -9,10 +9,13 @@ blending classic *Scorched Earth* tactics and between-round arms trading with
 ## Highlights
 
 - **8 Destructible Multi-World Arenas:**
-  - *3D Terrain Cities & Islands:* **Neo-Metropolis** (`metro-city`, 22
-    destructible skyscrapers), **Alpine Citadel** (`alpine-fortress`), and
-    **Orbital Foundry** (`orbital-foundry`).
-  - *360° Orbital Planets:* **Obsidian Iron** (`obsidian-iron`), **Ferric Mars**
+  - Every arena is a round planet with a 44 m radius, shaped by plate tectonics:
+    mountain belts, rifts, trenches and volcanoes that erupt.
+  - *Living worlds:* **Neo-Metropolis** (`metro-city`, city districts between
+    farmland and woods) and **Alpine Citadel** (`alpine-fortress`).
+  - Rivers and lakes are simulated. They fill craters, spill over, and reroute
+    around dirt dams. Woods burn and fall.
+  - *Other worlds:* **Orbital Foundry** (`orbital-foundry`), **Obsidian Iron** (`obsidian-iron`), **Ferric Mars**
     (`mars-ferrite`), **Cryo-Ice Europa** (`europa-ice`), **Volcanic Io**
     (`volcanic-io`), and **Lunar Regolith** (`lunar-ballast`, true vacuum).
 - **Complete Classic *Scorched Earth* Arsenal & Economy:**
@@ -61,7 +64,8 @@ git submodule update --init --recursive
 
 | Input | Action |
 | --- | --- |
-| Click / Tap Battlefield | Aim cannon at the selected 3D point via ULG preview (never auto-fires) |
+| Mouse | The turret and gun follow the pointer; left click fires, drag orbits |
+| Tap Battlefield (touch) | Aim at the tapped point via ULG preview. FIRE shoots |
 | Mouse Drag + Wheel / 1-Finger Drag + Pinch | Orbit & zoom 3D battlefield without shifting aim |
 | Hold `W` `A` `S` `D` / Analog Stick | Drive tank across terrain, roofs, and spherical planets (release stops) |
 | `Q` / `E` or `←` / `→` | Turret azimuth (`Shift` fine, `Ctrl` coarse) |

@@ -41,7 +41,7 @@ export function createTankMechanics({ ambientTempK = 295 } = {}) {
   ambientTempK = Math.min(ambientTempK, 325);
   return {
     parts, plates, ambientTempK, speedMS: 0, rpm: 700, gear: 0,
-    engineTempK: ambientTempK + 40, bayTempK: ambientTempK, fireKg: 0, repairing: null,
+    frame: 1, lost: null, engineTempK: ambientTempK + 40, bayTempK: ambientTempK, fireKg: 0, repairing: null,
   };
 }
 
@@ -78,8 +78,34 @@ export function damageTankMechanics(tank, { dir, damage }) {
     tank.parts[id] = Math.max(0, before - loss);
     if (before > 0 && tank.parts[id] < 0.05) { tank.parts[id] = 0; broke.push(id); }
   }
+  // The welded frame takes what gets past the armor. Racked plates carry less.
+  const seams = Object.values(tank.plates).reduce((sum, p) => sum + p, 0) / 6;
+  tank.frame = Math.max(0, tank.frame - load * passed * (0.95 - 0.3 * seams));
   tank.repairing = null;
+  tank.lost = tankLoss(tank);
   return broke;
+}
+
+/**
+ * Why a tank is out of the fight, or null while it can still go on. There are no
+ * hit points: the frame tears apart, or a tank that can neither move nor shoot
+ * is abandoned by its crew. Ammunition fires and drowning set `lost` directly.
+ */
+export function tankLoss(tank) {
+  if (tank.lost) return tank.lost;
+  if (tank.frame <= 0) return "HULL BROKEN";
+  const { engine, gearbox, leftTrack, rightTrack, gun } = tank.parts;
+  const stuck = engine <= 0 || gearbox <= 0 || (leftTrack <= 0 && rightTrack <= 0);
+  return stuck && gun <= 0 ? "ABANDONED" : null;
+}
+
+/** Burning lava or fuel soaks heat into the engine bay and eats the radiator. */
+export function scorchTank(tank, damage) {
+  tank.engineTempK = Math.min(700, tank.engineTempK + damage * 7);
+  tank.bayTempK += damage * 9;
+  tank.frame = Math.max(0, tank.frame - damage * 0.0035);
+  for (const id of ["cooling", "leftTrack", "rightTrack"]) tank.parts[id] = Math.max(0, tank.parts[id] - damage * 0.004);
+  tank.lost = tankLoss(tank);
 }
 
 /** How well the gun still works. A damaged tube leaks gas and loads slowly. */
