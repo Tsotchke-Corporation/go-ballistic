@@ -4,6 +4,19 @@ Concise reverse-chronological record of durable progress, architectural
 decisions, and pivots for **Go Ballistic**. Detailed per-branch histories live
 under `plan/log/detail/`.
 
+## 2026-12-22 — Graphics overhaul, real destruction and tank machinery (`feature/graphics-overhaul`)
+
+- Rebuilt the look of all eight worlds, tanks, buildings, munitions and blasts.
+- Replaced scripted collapses with bonded ULG cells, shell energy with real
+  reactions, and the hull bar alone with eight breakable tank parts.
+- Found that WebGPU had never run: the accelerator called a ULG function that
+  does not exist and a silent `catch` hid it. Added an MLS-MPM debris solver.
+- Fixed the white bar (a platform widget iframe over the HUD), pages stuck on a
+  removed release, ghosts after reload, late joiners losing the world, and shots
+  ignored while debris settled.
+- Decision: destruction that affects play stays on the CPU. See `plan/arch/stack.md`.
+- Detail log: `plan/log/detail/feature--graphics-overhaul.md`.
+
 ## 2026-12-22 — Click/tap-to-aim on ULG, world-stable camera, analog drive & touch polish (`feature/arena-controls`)
 
 - Added pure read-only ULG click/tap-to-aim solver (`src/engine/ulgAimSolver.js`)

@@ -5,8 +5,8 @@
 | Layer | Technology | Role |
 | --- | --- | --- |
 | UI & App Shell | React 19, Vite 7, Zustand 5 | Menus, War Room lobby, Armory Shop, tactical HUD, persistent settings/progress |
-| 3D Rendering | Three.js `0.180` + `EffectComposer` / `UnrealBloomPass` | PBR multi-world terrain & planets, destructible buildings, procedural textures, bloom, shadows |
-| Physics & Materials | ULG 2.0 (`vendor/ulg`, branch `ulg2`) | Conservative continuum operators, DBSP Z-Set crater indexing, binary `ULGMB01` material bank, `renderContract` view frames, optional WebGPU shockwave compute |
+| 3D Rendering | Three.js `0.180` + `EffectComposer` / `UnrealBloomPass` | WebGL renderer: crust and sea shaders per world, sliced building models, ray-marched plumes, bloom, shock refraction, shadows, three quality tiers |
+| Physics & Materials | ULG 2.0 (`vendor/ulg`, branch `ulg2`) | Conservative continuum operators, DBSP Z-Set crater indexing, binary `ULGMB01` material bank, `renderContract` view frames, optional WebGPU shockwave and MLS-MPM debris compute |
 | P2P Multiplayer | PeerCompute (`vendor/peercompute`, branch `main`) | `NodeKernel` (libp2p Gossipsub, WebRTC, Circuit Relay v2), Yjs CRDT `StateManager`, `SpatialTileLeaseBroker` authority failover & spawn leases |
 | Audio | Web Audio API (`src/components/audio/AudioManager.js`) | Procedural artillery SFX, explosion synthesis, and ambient music |
 | Verification | Vitest 3, ESLint 9, Playwright + Chrome | Unit tests, deterministic multi-peer harness, lint, and two-tab headless E2E on `/docs` |
@@ -23,7 +23,7 @@ flowchart LR
   ULG --> Bank["materials.ulgmb01 (SHA-256 Verified)"]
   Physics --> Contract["ViewFrameDescriptor (@ulg-view/renderContract)"]
   Contract --> Arena
-  Physics --> GPU["WebGPU Shockwave Accel (optional)"]
+  Physics --> GPU["WebGPU shockwave and debris (optional, visual only)"]
   Arena --> Net["Multiplayer Runtime (src/net/ObliterateMultiplayer.js)"]
   Net --> PC["PeerCompute Core (vendor/peercompute @ main)"]
   Net --> BC["BroadcastChannel / Optional WS Relay"]
@@ -91,3 +91,20 @@ flowchart LR
 ## References
 
 - [ULG 2.0, PeerCompute, and Scorched Earth reference](../refs/ulg2-and-peercompute.md)
+
+## Destruction: what runs where
+
+- **CPU, authoritative and shared over the network:** craters, which structural
+  cells are left (`ulgStructures.js`), falling rigid pieces, tank machinery
+  (`ulgTankMechanics.js`) and all damage. Every device needs the same answer, so
+  none of this may depend on a GPU.
+- **WebGPU compute, visual only:** up to 24,576 debris grains
+  (`ulgGpuDebris.js`), read back asynchronously. ULG's own GPU rigid-body session
+  assumes flat ground and uniform gravity, so it cannot run on a round world.
+- **Drawing stays WebGL.** Moving to `WebGPURenderer` means porting every GLSL
+  shader and post pass to TSL. That has not been done.
+- Buildings are 3×3 ULG material cells per story with bonds. Blast pressure cuts
+  bonds, overload cuts more, unsupported cells fall. Peers exchange the
+  remaining cells as hex and merge them, so damage only ever adds up.
+- Shell energy comes from reactions (`ulgEnergetics.js`). ULG marks its octane
+  data as provisional.

@@ -35,7 +35,27 @@ button {
 }
 button:disabled { cursor: not-allowed; }
 :focus-visible { outline: 3px solid var(--ice); outline-offset: 3px; }
+/* Chrome paints an opaque white sheet behind a transparent iframe whose color
+   scheme differs from its host. The OGP dialogs are light, the game is dark. */
+body > iframe { color-scheme: light; }
 svg.icon { width: 1.25em; height: 1.25em; flex-shrink: 0; vertical-align: -.22em; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* Which parts of the tank still work */
+.hud-systems { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; margin: 2px 0 6px; }
+.hud-system {
+  padding: 2px 1px; border-radius: 3px; text-align: center; white-space: nowrap; overflow: hidden;
+  font-size: 8.5px; font-weight: 700; letter-spacing: 0.02em; color: #7fe3c0;
+  background: rgba(68, 234, 185, 0.1); border: 1px solid rgba(68, 234, 185, 0.22);
+}
+.hud-system.worn { color: #ffd666; background: rgba(255, 190, 60, 0.12); border-color: rgba(255, 190, 60, 0.32); }
+.hud-system.bad { color: #ff9d5c; background: rgba(255, 120, 40, 0.18); border-color: rgba(255, 120, 40, 0.5); }
+.hud-system.out { color: #fff; background: #b3203a; border-color: #ff5571; }
+.hud-system.repairing { animation: hud-repair 0.9s ease-in-out infinite alternate; }
+@keyframes hud-repair { to { background: rgba(34, 211, 238, 0.45); border-color: #22d3ee; } }
+@media (prefers-reduced-motion: reduce) { .hud-system.repairing { animation: none; border-color: #22d3ee; } }
+
+/* See App.jsx: platform frames may only cover the results screens. */
+html:not([data-results]) body > iframe { display: none !important; }

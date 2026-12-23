@@ -11,7 +11,7 @@ gates below before integration into `master`.
 | 2. Unit & deterministic P2P tests | `npm run test:run` | Scorched Earth arsenal/economy, ULG 2.0 `ULGMB01` bank & dual-topology physics, PeerCompute multi-peer sync/failover, Zustand store, and combat/physics math |
 | 3. Lint | `npm run lint` | Clean ESLint pass across `src/`, `scripts/`, and `tests/` with zero errors |
 | 4. Production build | `npm run build` | Self-contained GitHub Pages bundle in `docs/` (`index.html`, `.nojekyll`, `materials.ulgmb01`, `relay-config.json`, `assets/`) |
-| 5. Two-tab browser E2E | `npm run test:e2e` | Real headless Chrome two-tab session against `docs/` verifying 3D WebGL render, `ULGMB01` SHA-256 integrity, 2-pilot discovery, desktop click-to-aim/orbit/zoom/keyboard/drive-release/focus-safe fire, Armory purchase, shield activation, radial building alignment, synchronized Baby Nuke crater and debris, 390×844 phone touch tap-to-aim/analog stick/shielded HUD layout, menu navigation, chat delivery, and zero console/page errors |
+| 5. Two-tab browser E2E | `npm run test:e2e` | Real headless Chrome two-tab session against `docs/` verifying 3D WebGL render, `ULGMB01` SHA-256 integrity, 2-pilot discovery, desktop click-to-aim/orbit/zoom/keyboard/drive-release/focus-safe fire, Armory purchase, shield activation, radial building alignment, synchronized Baby Nuke crater and debris, 390×844 phone touch tap-to-aim/analog stick/shielded HUD layout, rejoining after a page reload without a ghost player, an uncovered top HUD, menu navigation, chat delivery, and zero console/page errors |
 
 ## Test suites (`tests/unit/`)
 
@@ -34,6 +34,13 @@ gates below before integration into `master`.
   integrity across all 8 worlds, 16 Scorched Earth weapons & 9 accessories,
   economy payouts, 360° tiny-planet cratering & building collapse, 3D wind,
   RLVR conservation receipts, and `ViewFrameDescriptor` validation.
+- `tests/unit/engine/ulgStructures.test.js` checks collapse, resting debris,
+  undermined footings, material ranking and cell replication between peers.
+- `tests/unit/engine/ulgTankMechanics.test.js` checks how each broken part
+  changes driving and aiming, network encoding, and reaction energies.
+- `tests/unit/engine/graphicsSupport.test.jsx` covers stale-release recovery,
+  the platform widget option, quality tiers, crater and plume timing, GPU
+  fallback, ULG GPU function names, and cutting models into cells.
 - `tests/unit/net/obliterateMultiplayer.test.js` — Deterministic in-memory bus
   multi-peer synchronization, `SpatialTileLeaseBroker` authority failover, turn
   and synchronous volley coordination, crater/building ledger replication, and
@@ -55,6 +62,8 @@ gates below before integration into `master`.
 - Chrome is auto-detected from `CHROME_EXECUTABLE_PATH`, `/usr/bin/google-chrome`,
   `/usr/bin/chromium`, or `/snap/bin/chromium` using SwiftShader WebGL fallback
   in headless mode.
+- That path always uses the `low` graphics tier. Check the other tiers and the
+  WebGPU debris in a browser with a real GPU. `?gfx=low|medium|high` forces one.
 - Playwright is resolved from local `node_modules` or sibling workspace checkouts
   (`../peercompute`, `../ulg`).
 

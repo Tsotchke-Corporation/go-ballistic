@@ -38,7 +38,7 @@ blending classic *Scorched Earth* tactics and between-round arms trading with
 - **ULG 2.0 Continuum Physics & Overhauled 3D Presentation:**
   - SHA-256 verified binary `materials.ulgmb01` bank (`OpfsMaterialBank`),
     conservative `eshkol-sse1` continuum operators, DBSP Z-Set crater tracking,
-    `@ulg-view/renderContract` view frames, optional WebGPU shockwave compute,
+    `@ulg-view/renderContract` view frames, optional WebGPU shockwave and debris compute,
     Three.js PBR materials, shadow mapping, and half-resolution `UnrealBloomPass`.
 
 ## Quick start

@@ -308,6 +308,33 @@ async function run() {
       throw new Error(`Pressing Space on focused Center button must not fire (shots=${shotsAfterBtnSpace})`);
     }
 
+    // The platform SDK leaves a full-screen frame behind after a defeat.
+    const frameCovers = await page1.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.style.cssText = "position:fixed;inset:0;width:100%;height:100%;z-index:9999;display:block";
+      document.body.append(frame);
+      const covers = document.elementFromPoint(640, 400) === frame;
+      frame.remove();
+      return covers;
+    });
+    if (frameCovers) throw new Error("A leftover platform frame can cover the running game");
+
+    // A slider or button used with the mouse must not swallow the keys after it.
+    const slider = await page1.locator(".hud-slider-row input").first().boundingBox();
+    await page1.mouse.click(slider.x + slider.width * 0.5, slider.y + slider.height / 2);
+    const beforeSliderDrive = (await page1.evaluate(() => window.__goBallisticDebug.getAimState())).localPos;
+    await page1.keyboard.down("KeyW");
+    await page1.waitForTimeout(400);
+    await page1.keyboard.up("KeyW");
+    const afterSliderDrive = (await page1.evaluate(() => window.__goBallisticDebug.getAimState())).localPos;
+    if (Math.hypot(...afterSliderDrive.map((v, i) => v - beforeSliderDrive[i])) < 0.15) {
+      throw new Error("Keys stopped driving the tank after a slider was used");
+    }
+    await page1.locator(".hud-weapon-dock button").first().click();
+    await page1.waitForTimeout(150);
+    const focusLeft = await page1.evaluate(() => document.activeElement?.tagName);
+    if (focusLeft !== "BODY") throw new Error(`A clicked weapon button kept keyboard focus: ${focusLeft}`);
+
     const phoneContext = await browser.newContext({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
@@ -412,6 +439,24 @@ async function run() {
     await spherePage.locator(".mp-lobby-card").waitFor({ state: "visible" });
     await spherePage.close();
     await phoneContext.close();
+
+    // 2e. Reloading must bring back one player, and nothing may cover the HUD.
+    await page2.reload({ waitUntil: "domcontentloaded" });
+    await waitForCondition(
+      () => page2.evaluate(() => {
+        const s = window.__goBallisticDebug?.getSnapshot?.();
+        return s?.connected && s.fromUlgmb01 && s.remotePeerCount === 1 ? s : null;
+      }).catch(() => null),
+      20_000,
+      "Tab 2 back in the room after a reload",
+    );
+    await waitForCondition(
+      () => page1.evaluate(() => window.__goBallisticDebug.getSnapshot().totalPlayers === 2),
+      12_000,
+      "Tab 1 to drop the player's old session",
+    );
+    const topElement = await page1.evaluate(() => document.elementFromPoint(60, 20)?.closest(".hud-top-left") ? "hud" : document.elementFromPoint(60, 20)?.outerHTML.slice(0, 120));
+    if (topElement !== "hud") throw new Error(`Something covers the top of the HUD: ${topElement}`);
 
     // 3. Buy a Baby Nuke in economy, activate Energy Shield, and fire into Neo-Metropolis!
     const boughtAndFired = await page1.evaluate(() => {

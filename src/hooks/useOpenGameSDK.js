@@ -17,7 +17,10 @@ export function useOpenGameSDK(gameId = 'go-ballistic') {
         new URLSearchParams(window.location.search).get("e2e") === "1";
       if (isE2e) return;
       const instance = new OpenGameSDK({
-        ui: { usePointsWidget: true }
+        // The points widget is a full-width iframe pinned over the top HUD. It
+        // hid the hull and score panels and swallowed their clicks. Scores are
+        // still saved, and the SDK opens its own dialogs when it needs them.
+        ui: { usePointsWidget: false }
       });
       setSdk(instance);
     } catch (error) {
