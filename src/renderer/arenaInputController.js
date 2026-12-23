@@ -129,6 +129,8 @@ export function createArenaPointerController({
   };
 
   const handlePointerDown = (e) => {
+    // The first finger down starts a new gesture. Forget any whose lift was lost.
+    if (e.isPrimary) resetAll();
     // Blur any previously focused HUD button so Space/WASD immediately work after clicking the battlefield
     if (
       typeof document !== "undefined" &&

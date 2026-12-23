@@ -122,6 +122,18 @@ function App() {
   const isArenaMounted =
     ["playing", "paused", "victory", "round-summary", "tournament-over"].includes(gameStatus);
 
+  // The platform SDK covers the page with a transparent full-screen frame when it
+  // saves points, and never removes it if its dialog goes unseen. Allow it on the
+  // results screens only, or it swallows every click and key of the next match.
+  useEffect(() => {
+    const onResults = ["defeat", "victory", "round-summary", "tournament-over"].includes(gameStatus);
+    document.documentElement.toggleAttribute("data-results", onResults);
+    if (!onResults) {
+      if (document.activeElement?.tagName === "IFRAME") document.activeElement.blur();
+      window.focus();
+    }
+  }, [gameStatus]);
+
   // Apply URL invite parameters once at mount
   useEffect(() => {
     const st = useGameStore.getState();
@@ -263,15 +275,21 @@ function App() {
   useEffect(() => {
     if (!isArenaMounted) return;
 
+    // WASD by position, so other keyboard layouts can drive too.
+    const gameKey = (event) => {
+      const byPlace = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d" }[event.code];
+      return byPlace && !/^[a-z]$/i.test(event.key) ? byPlace : String(event.key || "").toLowerCase();
+    };
+
     const isTextEntryTarget = (target) =>
-      Boolean(target?.closest?.("input, textarea, select, [contenteditable='true']"));
+      Boolean(target?.closest?.("input:not([type='range']):not([type='checkbox']), textarea, select, [contenteditable='true']"));
 
     const isInteractiveUiTarget = (target) =>
       Boolean(target?.closest?.("button, a, summary, input, textarea, select, [role='button'], [contenteditable='true']"));
 
     const handleKeyDown = (event) => {
       const target = event.target;
-      const key = event.key.toLowerCase();
+      const key = gameKey(event);
 
       if (key === "escape") {
         event.preventDefault();
@@ -295,6 +313,8 @@ function App() {
       }
 
       if (isTextEntryTarget(target)) return;
+      // A slider keeps its own arrow keys. Every other key still drives the tank.
+      if (target?.type === "range" && /^(Arrow|Page|Home|End)/.test(event.key)) return;
 
       const st = useGameStore.getState();
       if (st.gameStatus !== "playing") return;
@@ -378,8 +398,16 @@ function App() {
       }
     };
 
+    // A mouse or finger press must not leave the control focused, or the next Space
+    // presses it again instead of firing. Tab focus is left alone.
+    const handleClick = (event) => {
+      const el = document.activeElement;
+      const byPointer = event.detail > 0;
+      if (byPointer && el?.closest?.(".arena-root") && el.matches("button, input[type='range']")) el.blur();
+    };
+
     const handleKeyUp = (event) => {
-      const key = event.key.toLowerCase();
+      const key = gameKey(event);
       if (key === "w" || key === "a" || key === "s" || key === "d") {
         keysRef.current[key] = false;
       }
@@ -397,11 +425,13 @@ function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("click", handleClick);
     window.addEventListener("blur", handleWindowBlur);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("click", handleClick);
       window.removeEventListener("blur", handleWindowBlur);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };

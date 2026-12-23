@@ -8,6 +8,7 @@ import { createUlgPlanetaryEngine } from "../../../src/engine/ulgPlanetaryPhysic
 import { createGpuDebris } from "../../../src/engine/ulgGpuDebris.js";
 import { chooseGraphicsTier, createResolutionGovernor } from "../../../src/renderer/graphicsQuality.js";
 import { createDestructibleBuildingVisual } from "../../../src/renderer/buildingModels.js";
+import { createArenaPointerController } from "../../../src/renderer/arenaInputController.js";
 import { useOpenGameSDK } from "../../../src/hooks/useOpenGameSDK.js";
 
 const sdkOptions = vi.hoisted(() => []);
@@ -17,6 +18,26 @@ vi.mock("@opusgamelabs/game-sdk", () => ({
 }));
 
 describe("graphics support", () => {
+  it("still accepts taps after the browser loses a finger lift", () => {
+    const canvas = document.createElement("canvas");
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
+    const onTapPick = vi.fn();
+    const pointer = createArenaPointerController({ domElement: canvas, onTapPick });
+    const send = (type, pointerId, isPrimary) => canvas.dispatchEvent(
+      Object.assign(new Event(type), { pointerId, isPrimary, pointerType: "touch", button: 0, clientX: 50, clientY: 50 }),
+    );
+    send("pointerdown", 1, true);
+    send("pointerdown", 2, true);
+    send("pointerup", 2, true);
+    expect(onTapPick).toHaveBeenCalledTimes(1);
+    send("pointerdown", 3, true);
+    send("pointerdown", 4, false);
+    send("pointerup", 4, false);
+    send("pointerup", 3, true);
+    expect(onTapPick).toHaveBeenCalledTimes(1);
+    pointer.dispose();
+  });
+
   it("turns off the platform widget that covered the top of the screen", () => {
     renderHook(() => useOpenGameSDK());
     expect(sdkOptions[0].ui.usePointsWidget).toBe(false);

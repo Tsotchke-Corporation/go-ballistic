@@ -229,6 +229,7 @@ export function createObliterateArena({
   let settleWaitS = 0;
   let weaponStatus = "";
   let hasActed = false;
+  const openedAtMs = performance.now();
   let turnIndex = 0;
   let turnDeadlineMs = Date.now() + 25_000;
   let activeTurnId = null;
@@ -408,6 +409,7 @@ export function createObliterateArena({
     controls.staticMoving = false;
     controls.dynamicDampingFactor = 0.16;
     controls.noPan = true;
+    controls.keys = ["", "", ""]; // A, S and D drive the tank
     controls.minDistance = 28;
     controls.maxDistance = Math.max(120, defaultDistance() * 1.15);
     controls.rotateSpeed = 1.45;
@@ -798,14 +800,20 @@ export function createObliterateArena({
         broadcast: false,
       });
     },
-    onSyncState: ({ matchConfig, craters, buildings, targets, windVec }) => {
+    onSyncState: ({ matchConfig, craters, buildings, targets, windVec, fromPeerId }) => {
       if (Array.isArray(windVec)) {
         physics.setWind(windVec);
         store.getState().setWindVec(windVec);
       }
       if (Array.isArray(craters) && craters.length > 0) {
-        // Old damage appears already settled instead of exploding all at once.
-        for (const c of craters) physics.applyCraterStamp({ ...c, quiet: true });
+        // Old damage appears already settled instead of exploding all at once. After
+        // joining, a sync also echoes shots that are landing right now, so give those
+        // time to explode here first. Known craters are skipped.
+        const fill = () => {
+          if (!disposed) for (const c of craters) physics.applyCraterStamp({ ...c, quiet: true });
+        };
+        if (fromPeerId === "yjs-crdt" || performance.now() - openedAtMs > 5000) setTimeout(fill, 3000);
+        else fill();
       }
       if (Array.isArray(buildings) && buildings.length > 0) {
         physics.applyBuildingStateList(buildings, { quiet: true });

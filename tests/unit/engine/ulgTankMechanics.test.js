@@ -18,6 +18,14 @@ describe("tank machinery", () => {
     expect(tank.engineTempK).toBeLessThan(400);
   });
 
+  it("stops within half a metre when the driver lets go", () => {
+    const tank = createTankMechanics();
+    run(tank, 3);
+    let metres = 0;
+    for (let i = 0; i < 60; i += 1) metres += stepTankMechanics(tank, 1 / 60, { throttle: 0 }).drive * 7.2 / 60;
+    expect(metres).toBeLessThan(0.5);
+  });
+
   it("breaks the parts on the side that was hit", () => {
     const rear = createTankMechanics();
     damageTankMechanics(rear, { dir: [0, 0, 1], damage: 60 });

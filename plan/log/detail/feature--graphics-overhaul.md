@@ -42,6 +42,13 @@
 - In solo, any fall damage was fatal because the "own shell is fatal" rule also
   matched falls. Falls, fire and debris now do their own damage.
 
+- No input after "Try Again": saving points makes the platform SDK stretch a
+  transparent frame over the page. It is now hidden outside the results screens.
+- Keys were ignored after touching a slider, Space re-pressed the last clicked
+  button, a lost finger lift broke taps, and the camera library claimed A, S, D.
+- A live shot echoed through the shared state was applied as old damage, so its
+  blast was sometimes skipped. Synced craters now wait three seconds.
+
 ### Attempts that failed
 
 - Plumes first cooled from 12,000 K to 2,500 K in 0.12 s and looked dull red. The

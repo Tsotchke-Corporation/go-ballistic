@@ -129,7 +129,9 @@ export function stepTankMechanics(tank, dt, { throttle = 0, slope = 0, gravityMS
   const drag = MASS_KG * gravityMS2 * (0.05 + (1 - grip) * 0.16);
   const accel = (force - drag * Math.min(1, tank.speedMS * 4 + throttle) - MASS_KG * gravityMS2 * slope * throttle) / MASS_KG;
   tank.speedMS = clamp(tank.speedMS + accel * dt, 0, limit);
-  if (!throttle || !force) tank.speedMS *= Math.exp(-9 * dt);
+  // Off the throttle the brakes bite. Without power the tracks only grind down.
+  if (!throttle) tank.speedMS *= Math.exp(-26 * dt);
+  else if (!force) tank.speedMS *= Math.exp(-9 * dt);
   out.drive = tank.speedMS / TOP_SPEED_MS;
   out.pull = (parts.rightTrack - parts.leftTrack) * 1.1 * Math.min(1, out.drive * 2);
 
